@@ -1,0 +1,14 @@
+{
+  "name": "moamlatone-cloud-bot",
+  "version": "2.0.0",
+  "description": "24/7 Auto News Scraper with Mandatory Image & Telegram Alerts",
+  "main": "bot.js",
+  "scripts": {
+    "start": "node bot.js"
+  },
+  "dependencies": {
+    "@google/generative-ai": "^0.21.0",
+    "puppeteer": "^23.6.0",
+    "rss-parser": "^3.13.0"
+  }
+}
