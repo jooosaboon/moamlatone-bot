@@ -187,23 +187,59 @@ async function run() {
     const page = await browser.newPage();
     await page.setViewport({ width: 1280, height: 800 });
 
+    console.log('🔐 جاري فتح الاستوديو وتسجيل الدخول...');
     await page.goto(STUDIO_LOGIN_URL, { waitUntil: 'networkidle2' });
+    await new Promise(r => setTimeout(r, 2000));
 
     const passInput = await page.$('input[type="password"]');
     if (passInput) {
-      await page.type('input[type="text"], input[type="email"]', STUDIO_USER, { delay: 40 });
-      await page.type('input[type="password"]', STUDIO_PASS, { delay: 40 });
-      await page.click('button[type="submit"]');
-      await page.waitForNavigation({ waitUntil: 'networkidle2' }).catch(() => {});
+      const userInput = await page.$('input[type="text"], input[type="email"], input:not([type="password"]):not([type="hidden"])');
+      if (userInput) {
+        await userInput.click({ clickCount: 3 });
+        await userInput.type(STUDIO_USER, { delay: 30 });
+      }
+      await passInput.click({ clickCount: 3 });
+      await passInput.type(STUDIO_PASS, { delay: 30 });
+
+      const loginClicked = await page.evaluate(() => {
+        const btns = Array.from(document.querySelectorAll('button, input[type="submit"], a[role="button"]'));
+        const target = btns.find(b => {
+          const txt = (b.innerText || b.value || '').trim();
+          return txt.includes('دخول') || txt.includes('تسجيل') || txt.toLowerCase().includes('login') || txt.toLowerCase().includes('sign');
+        }) || btns[0];
+        if (target) {
+          target.click();
+          return true;
+        }
+        return false;
+      });
+
+      if (!loginClicked) {
+        await page.keyboard.press('Enter');
+      }
+      await new Promise(r => setTimeout(r, 4000));
     }
 
+    console.log('📝 جاري الانتقال إلى صفحة إضافة خبر جديد...');
     await page.goto(STUDIO_NEW_URL, { waitUntil: 'networkidle2' });
     await new Promise(r => setTimeout(r, 3000));
 
     const fileInput = await page.$('input[type="file"]');
     if (!fileInput) {
-      throw new Error('لم يتم العثور على حقل رفع الصورة في الاستوديو - تم إلغاء النشر');
+      const pageDebug = await page.evaluate(() => ({
+        url: window.location.href,
+        inputs: Array.from(document.querySelectorAll('input, textarea, button')).map(el => ({
+          tag: el.tagName,
+          type: el.type || '',
+          placeholder: el.placeholder || '',
+          text: (el.innerText || '').trim().slice(0, 30)
+        }))
+      }));
+      console.log('🔍 عناصر الصفحة الحالية للتشخيص:', JSON.stringify(pageDebug));
+      throw new Error('لم يتم العثور على حقل رفع الصورة في الاستوديو - راجع التشخيص أعلاه');
     }
+
+    console.log('🖼️ جاري رفع الصورة البارزة...');
     await fileInput.uploadFile(targetArticle.imagePath);
     await new Promise(r => setTimeout(r, 3000));
 
