@@ -23,11 +23,24 @@ const SITE_CATEGORIES = [
   'دليلك المالي'
 ];
 
+// مصادر RSS متنوعة لتغطية كافة أقسام الموقع (بنوك، شركات، مدفوعات، أسواق، اقتصاد)
 const RSS_FEEDS = [
-  { url: 'https://www.youm7.com/rss/SectionRss?SectionID=297', sourceName: 'اليوم السابع' },
-  { url: 'https://www.youm7.com/rss/SectionRss?SectionID=319', sourceName: 'اليوم السابع' },
-  { url: 'https://www.youm7.com/rss/SectionRss?SectionID=203', sourceName: 'اليوم السابع' }
+  { url: 'https://www.youm7.com/rss/SectionRss?SectionID=297', sourceName: 'اليوم السابع' }, // اقتصاد وبورصة
+  { url: 'https://www.youm7.com/rss/SectionRss?SectionID=319', sourceName: 'اليوم السابع' }, // أخبار عاجلة
+  { url: 'https://www.youm7.com/rss/SectionRss?SectionID=203', sourceName: 'اليوم السابع' }, // أخبار مصر
+  { url: 'https://www.youm7.com/rss/SectionRss?SectionID=332', sourceName: 'اليوم السابع' }, // عقارات واستثمار
+  { url: 'https://www.youm7.com/rss/SectionRss?SectionID=328', sourceName: 'اليوم السابع' }  // علوم وتكنولوجيا ومدفوعات
 ];
+
+// خلط ترتيب المصادر في كل تشغيل لتجنب التركيز على قسم واحد
+function shuffleArray(array) {
+  const arr = [...array];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
 
 const parser = new Parser({
   timeout: 15000,
@@ -43,6 +56,19 @@ const parser = new Parser({
     'Accept': 'application/rss+xml, application/xml, text/xml, */*'
   }
 });
+
+// فلترة الأخبار غير الاقتصادية من الأقسام العامة
+function isEconomicOrFinancialTopic(title, snippet) {
+  const text = `${title} ${snippet}`;
+  const keywords = [
+    'بنك', 'المركزي', 'فائدة', 'شهادات', 'قرض', 'تمويل', 'ائتمان',
+    'دولار', 'عملة', 'صرف', 'ذهب', 'عيار', 'سبائك', 'بورصة', 'أسهم', 'مؤشر',
+    'اقتصاد', 'تضخم', 'استثمار', 'شركة', 'شركات', 'أرباح', 'ميزانية', 'ضرائب', 'جمارك',
+    'إنستاباي', 'فوري', 'محفظة', 'محافظ', 'مدفوعات', 'تحويل', 'فيزا', 'ماستركارد', 'تكنولوجيا مالية',
+    'عقار', 'عقارات', 'طرح', 'أراضي', 'إسكان', 'صادرات', 'واردات', 'بترول', 'غاز', 'وقود', 'كهرباء', 'أسعار'
+  ];
+  return keywords.some(kw => text.includes(kw));
+}
 
 function extractImageUrl(item) {
   if (item.enclosure && item.enclosure.url && item.enclosure.url.match(/\.(jpg|jpeg|png|webp)/i)) {
@@ -87,13 +113,14 @@ async function fetchFullArticleText(articleUrl, fallbackText) {
         cleanText.length > 45 &&
         !cleanText.includes('جميع الحقوق محفوظة') &&
         !cleanText.includes('اقرأ أيضاً') &&
-        !cleanText.includes('تابعوا آخر أخبار')
+        !cleanText.includes('تابعوا آخر أخبار') &&
+        !cleanText.includes('اشترك في')
       ) {
         paragraphs.push(cleanText);
       }
     }
 
-    const fullText = paragraphs.slice(0, 12).join('\n\n');
+    const fullText = paragraphs.slice(0, 14).join('\n\n');
     return fullText.length > fallbackText.length ? fullText : fallbackText;
   } catch (err) {
     return fallbackText;
@@ -121,47 +148,59 @@ function downloadImage(url, dest) {
   });
 }
 
-async function sendTelegramAlert(title, category, postUrl) {
-  if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) {
-    throw new Error('مفاتيح TELEGRAM_BOT_TOKEN أو TELEGRAM_CHAT_ID غير موجودة في GitHub Secrets');
+// إشعار تليجرام اختياري في الخلفية دون تعطيل العملية أبداً
+async function sendTelegramAlertSilently(title, category, postUrl) {
+  if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) return;
+  try {
+    const message = `✅ تم نشر خبر جديد على معاملات ONE\n\n📰 العنوان: ${title}\n📂 القسم: ${category}\n🔗 الرابط: ${postUrl}`;
+    await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: TELEGRAM_CHAT_ID, text: message })
+    });
+  } catch (err) {
+    console.log('ℹ️ تم تجاوز إشعار تليجرام:', err.message);
   }
-  const message = `✅ تم نشر خبر جديد على معاملات ONE\n\n📰 العنوان: ${title}\n📂 القسم: ${category}\n🔗 الرابط: ${postUrl}`;
-  const url = `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`;
-
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      chat_id: TELEGRAM_CHAT_ID,
-      text: message
-    })
-  });
-
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    throw new Error(`فشل إرسال إشعار تليجرام (${res.status}): ${JSON.stringify(data)}`);
-  }
-  console.log('📩 تم إرسال إشعار تليجرام بنجاح!');
 }
 
 async function rewriteNewsWithGemini(title, fullContent) {
-  const prompt = `أنت رئيس تحرير اقتصادي محترف لموقع "معاملات ONE".
-أعد صياغة الخبر الاقتصادي التالي ليصبح مقالاً صحفياً شاملاً وحصرياً ومتوافقاً مع معايير السيو (SEO)، بحيث يتراوح طول النص الكامل في حقل "body" بين 300 إلى 420 كلمة (مقسم إلى 4 أو 5 فقرات مترابطة تشرح الخبر وتفاصيله وسياقه الاقتصادي بوضوح)، مع الالتزام التام بالأرقام والحقائق الواردة في النص الأصلي دون أي اختلاق.
+  const prompt = `أنت رئيس تحرير اقتصادي وخبير سيو (SEO) لموقع "معاملات ONE" المتخصص في الشأن الاقتصادي والمالي.
+مهمتك إعادة صياغة الخبر التالي ليصبح مقالاً صحفياً حصرياً عالي الجودة ومتصدر لنتائج البحث (Google SEO)، وفق القواعد الصارمة التالية:
 
-اختر القسم الأنسب للخبر بدقة من هذه القائمة الحصرية فقط:
-["اقتصاد", "بنوك", "محافظ ومدفوعات", "أسواق", "شركات", "دليلك المالي"]
-(قواعد التصنيف: أخبار الذهب والعملات والبورصة والسلع -> "أسواق" | أخبار البنك المركزي والقروض والشهادات والفائدة -> "بنوك" | أخبار إنستاباي والمحافظ الإلكترونية والدفع الرقمي -> "محافظ ومدفوعات" | أخبار الشركات والاستثمارات والصفقات -> "شركات" | النصائح والشروحات -> "دليلك المالي" | الأخبار الاقتصادية العامة -> "اقتصاد").
+1. **العنوان (title):**
+   - عنوان صحفي قوي وجذاب يتراوح طوله بين 45 و65 حرفاً.
+   - ضع الكلمة المفتاحية الأهم في بداية العنوان (مثال: "البنك المركزي يعلن..."، "سعر الدولار اليوم..."، "شركة ... تطلق...").
+   - ممنوع استخدام علامات التعجب المبالغ فيها أو العناوين المضللة.
 
-أرجع النتيجة بصيغة JSON فقط بالشكل التالي دون أي نصوص إضافية:
+2. **الملخص (summary):**
+   - وصف تعريفي (Meta Description) احترافي في سطرين (130 إلى 160 حرفاً) يلخص جوهر الخبر ويشجع على القراءة.
+
+3. **نص المقال (body):**
+   - مقال تحليلي غني يتراوح طوله بين 350 و480 كلمة مقسم إلى 4 أو 5 فقرات مترابطة.
+   - ابدأ مباشرة بأهم معلومة أو رقم بأسلوب الهرم المقلوب، وتجنب تماماً العبارات الافتتاحية المكررة مثل ("في إطار"، "شهدت الساعات الماضية"، "يعد هذا الخبر").
+   - وزع الكلمات المفتاحية ذات الصلة بشكل طبيعي داخل الفقرات، واشرح السياق الاقتصادي وتأثير القرار أو الخبر على السوق أو المستهلك.
+   - التزم التزاماً تاماً بالأرقام والأسماء والتواريخ الواردة في النص الأصلي دون أي اختلاق.
+
+4. **التصنيف الدقيق (category):**
+   اختر قسماً واحداً فقط من هذه القائمة الحصرية بدقة شديدة:
+   ["بنوك", "محافظ ومدفوعات", "شركات", "أسواق", "دليلك المالي", "اقتصاد"]
+   - "بنوك": قرارات البنك المركزي، أسعار الفائدة، شهادات الادخار، القروض، نتائج أعمال البنوك، القطاع المصرفي.
+   - "محافظ ومدفوعات": إنستاباي (InstaPay)، المحافظ الإلكترونية، الدفع الرقمي، بطاقات البنوك، التكنولوجيا المالية (Fintech)، التحويلات.
+   - "شركات": أخبار الشركات، المصانع، الاستثمارات العقارية والصناعية، الصفقات، الاستحواذات، التوسعات.
+   - "أسواق": أسعار الذهب، أسعار العملات والصرف، البورصة المصرية، السلع، النفط والطاقة.
+   - "دليلك المالي": النصائح المالية، شرح القوانين الضريبية أو الجمركية، خطوات التقديم على خدمات مالية، التوعية المالية.
+   - "اقتصاد": المؤشرات الاقتصادية الكلية، التضخم، الموازنة العامة، الصادرات والواردات، التقارير الاقتصادية العامة.
+
+أرجع النتيجة بصيغة JSON فقط بالشكل التالي:
 {
-  "title": "عنوان صحفي جذاب ومختصر",
-  "summary": "ملخص موجز للخبر في سطرين يظهر في القوائم وعلى واتساب",
-  "body": "نص المقال الكامل المفصل (من 4 إلى 5 فقرات غنية بالتفاصيل)",
-  "category": "اسم القسم من القائمة الحصرية"
+  "title": "...",
+  "summary": "...",
+  "body": "...",
+  "category": "..."
 }
 
 العنوان الأصلي: ${title}
-النص والتفاصيل الكاملة:
+النص الكامل للمصدر:
 ${fullContent}`;
 
   const models = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
@@ -232,17 +271,24 @@ async function run() {
   let targetArticle = null;
   const tempImagePath = path.join(__dirname, 'temp_cover.jpg');
 
-  for (const feedObj of RSS_FEEDS) {
+  const shuffledFeeds = shuffleArray(RSS_FEEDS);
+
+  for (const feedObj of shuffledFeeds) {
     try {
       const feed = await parser.parseURL(feedObj.url);
-      for (const item of feed.items.slice(0, 8)) {
+      // خلط أول 10 أخبار داخل المصدر أيضاً لضمان التنوع
+      const candidates = shuffleArray(feed.items.slice(0, 10));
+
+      for (const item of candidates) {
         if (published.includes(item.link)) continue;
+        const snippet = item.contentSnippet || item.content || item.title;
+        if (!isEconomicOrFinancialTopic(item.title, snippet)) continue;
+
         const imgUrl = extractImageUrl(item);
         if (!imgUrl) continue;
 
         try {
           await downloadImage(imgUrl, tempImagePath);
-          const snippet = item.contentSnippet || item.content || item.title;
           console.log(`🌐 جاري سحب النص الكامل للمقال من: ${item.link}`);
           const fullText = await fetchFullArticleText(item.link, snippet);
 
@@ -261,14 +307,15 @@ async function run() {
   }
 
   if (!targetArticle) {
-    console.log('لا توجد أخبار جديدة بصور صالحة حالياً.');
+    console.log('لا توجد أخبار اقتصادية جديدة بصور صالحة حالياً.');
     return;
   }
 
-  console.log(`📰 الخبر المختار: ${targetArticle.title} (طول النص المسحوب: ${targetArticle.content.length} حرف)`);
+  console.log(`📰 الخبر المختار: ${targetArticle.title}`);
 
   const rewritten = await rewriteNewsWithGemini(targetArticle.title, targetArticle.content);
-  console.log(`✍️ العنوان الجديد: ${rewritten.title} | 📂 القسم: ${rewritten.category} | طول المقال: ${rewritten.body.length} حرف`);
+  console.log(`✍️ العنوان المحسّن للسيو: ${rewritten.title}`);
+  console.log(`📂 القسم المختار: ${rewritten.category} | طول المقال: ${rewritten.body.length} حرف`);
 
   const browser = await puppeteer.launch({
     headless: 'new',
@@ -360,12 +407,11 @@ async function run() {
 
     await new Promise(r => setTimeout(r, 5000));
 
-    // حفظ الرابط الأصلي في الأرشيف فور إتمام النشر في الاستوديو لمنع التكرار
+    // حفظ الرابط الأصلي في الأرشيف لمنع التكرار
     published.push(targetArticle.link);
     if (published.length > 500) published = published.slice(-500);
     fs.writeFileSync('published.json', JSON.stringify(published, null, 2));
 
-    // جلب رابط الخبر الحقيقي بمطابقة العنوان أو استبعاد الخبر المثبت
     await page.goto('https://news.moamlatone.com', { waitUntil: 'networkidle2' });
     await new Promise(r => setTimeout(r, 2000));
     const finalPostUrl = await page.evaluate((expectedTitle) => {
@@ -375,14 +421,11 @@ async function run() {
         const txt = a.innerText || '';
         return keywords.some(kw => txt.includes(kw));
       });
-      if (matched) return matched.href;
-      const nonPinned = links.find(a => !a.href.includes('evergrow-45-billion-debt'));
-      return nonPinned ? nonPinned.href : 'https://news.moamlatone.com';
+      return matched ? matched.href : 'https://news.moamlatone.com';
     }, rewritten.title);
 
-    console.log('🚀 رابط الخبر النهائي:', finalPostUrl);
-
-    await sendTelegramAlert(rewritten.title, rewritten.category, finalPostUrl);
+    console.log('🚀 تم النشر بنجاح! الرابط:', finalPostUrl);
+    await sendTelegramAlertSilently(rewritten.title, rewritten.category, finalPostUrl);
 
   } finally {
     if (fs.existsSync(tempImagePath)) fs.unlinkSync(tempImagePath);
