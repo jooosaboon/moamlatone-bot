@@ -6,10 +6,10 @@ const Parser = require('rss-parser');
 const puppeteer = require('puppeteer');
 
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
-const STUDIO_USER = process.env.STUDIO_USER;
-const STUDIO_PASS = process.env.STUDIO_PASS;
-const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
-const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID;
+const STUDIO_USER = (process.env.STUDIO_USER || '').trim();
+const STUDIO_PASS = (process.env.STUDIO_PASS || '').trim();
+const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+const TELEGRAM_CHAT_ID = (process.env.TELEGRAM_CHAT_ID || '').trim();
 
 const STUDIO_LOGIN_URL = 'https://news.moamlatone.com/studio';
 const STUDIO_NEW_URL = 'https://news.moamlatone.com/studio/#/new';
@@ -130,17 +130,39 @@ async function rewriteNewsWithGemini(title, content) {
   throw new Error(`فشل الاتصال بموديلات Gemini -> ${lastError}`);
 }
 
+async function fillElementSafely(page, elementHandle, value) {
+  await elementHandle.evaluate((el, val) => {
+    el.focus();
+    if (el.isContentEditable) {
+      el.innerText = val;
+    } else {
+      const proto = el.tagName === 'TEXTAREA'
+        ? window.HTMLTextAreaElement.prototype
+        : window.HTMLInputElement.prototype;
+      const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (nativeSetter) {
+        nativeSetter.call(el, val);
+      } else {
+        el.value = val;
+      }
+    }
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new Event('blur', { bubbles: true }));
+  }, value);
+}
+
 async function run() {
   let published = JSON.parse(fs.readFileSync('published.json', 'utf8'));
   let targetArticle = null;
   const tempImagePath = path.join(__dirname, 'temp_cover.jpg');
 
-  console.log('=== بدء فحص جميع مصادر الـ RSS ===');
+  console.log('=== بدء فحص مصادر الـ RSS ===');
   for (const feedUrl of RSS_FEEDS) {
     try {
       const feed = await parser.parseURL(feedUrl);
       const itemsWithImages = feed.items.filter(item => extractImageUrl(item) !== null);
-      console.log(`✅ [شغال] ${feedUrl} -> إجمالي الأخبار: ${feed.items.length} | بصور: ${itemsWithImages.length}`);
+      console.log(`✅ [شغال] ${feedUrl} -> إجمالي: ${feed.items.length} | بصور: ${itemsWithImages.length}`);
 
       if (!targetArticle) {
         for (const item of feed.items.slice(0, 8)) {
@@ -163,17 +185,16 @@ async function run() {
         }
       }
     } catch (err) {
-      console.error(`❌ [معطل أو محظور] ${feedUrl} -> السبب: ${err.message}`);
+      console.error(`❌ [معطل] ${feedUrl} -> ${err.message}`);
     }
   }
-  console.log('===================================');
 
   if (!targetArticle) {
     console.log('لا توجد أخبار جديدة بصور صالحة حالياً.');
     return;
   }
 
-  console.log(`📰 الخبر المختار للنشر: ${targetArticle.title}`);
+  console.log(`📰 الخبر المختار: ${targetArticle.title}`);
 
   const rewritten = await rewriteNewsWithGemini(targetArticle.title, targetArticle.content);
   console.log(`✍️ تم إعادة الصياغة: ${rewritten.title}`);
@@ -185,9 +206,9 @@ async function run() {
 
   try {
     const page = await browser.newPage();
-    await page.setViewport({ width: 1280, height: 800 });
+    await page.setViewport({ width: 1366, height: 900 });
 
-    console.log('🔐 جاري فتح الاستوديو وتسجيل الدخول...');
+    console.log('🔐 جاري تسجيل الدخول إلى الاستوديو...');
     await page.goto(STUDIO_LOGIN_URL, { waitUntil: 'networkidle2' });
     await new Promise(r => setTimeout(r, 2000));
 
@@ -195,11 +216,9 @@ async function run() {
     if (passInput) {
       const userInput = await page.$('input[type="text"], input[type="email"], input:not([type="password"]):not([type="hidden"])');
       if (userInput) {
-        await userInput.click({ clickCount: 3 });
-        await userInput.type(STUDIO_USER, { delay: 30 });
+        await fillElementSafely(page, userInput, STUDIO_USER);
       }
-      await passInput.click({ clickCount: 3 });
-      await passInput.type(STUDIO_PASS, { delay: 30 });
+      await fillElementSafely(page, passInput, STUDIO_PASS);
 
       const loginClicked = await page.evaluate(() => {
         const btns = Array.from(document.querySelectorAll('button, input[type="submit"], a[role="button"]'));
@@ -220,40 +239,58 @@ async function run() {
       await new Promise(r => setTimeout(r, 4000));
     }
 
-    console.log('📝 جاري الانتقال إلى صفحة إضافة خبر جديد...');
+    console.log('📝 جاري فتح محرر الأخبار الجديد...');
     await page.goto(STUDIO_NEW_URL, { waitUntil: 'networkidle2' });
-    await new Promise(r => setTimeout(r, 3000));
+    await new Promise(r => setTimeout(r, 3500));
 
+    // رفع الصورة البارزة (شرط إجباري)
     const fileInput = await page.$('input[type="file"]');
     if (!fileInput) {
-      const pageDebug = await page.evaluate(() => ({
-        url: window.location.href,
-        inputs: Array.from(document.querySelectorAll('input, textarea, button')).map(el => ({
-          tag: el.tagName,
-          type: el.type || '',
-          placeholder: el.placeholder || '',
-          text: (el.innerText || '').trim().slice(0, 30)
-        }))
-      }));
-      console.log('🔍 عناصر الصفحة الحالية للتشخيص:', JSON.stringify(pageDebug));
-      throw new Error('لم يتم العثور على حقل رفع الصورة في الاستوديو - راجع التشخيص أعلاه');
+      throw new Error('لم يتم العثور على حقل رفع الصورة في الاستوديو - تم إلغاء النشر');
     }
 
     console.log('🖼️ جاري رفع الصورة البارزة...');
     await fileInput.uploadFile(targetArticle.imagePath);
-    await new Promise(r => setTimeout(r, 3000));
+    await new Promise(r => setTimeout(r, 3500));
 
-    const titleSelector = 'input[placeholder*="عنوان"], input[name="title"], input[type="text"]';
-    await page.waitForSelector(titleSelector, { timeout: 10000 });
-    await page.type(titleSelector, rewritten.title, { delay: 20 });
+    // جمع كافة الحقول المرئية في المحرر
+    const allFields = await page.$$('input:not([type="file"]):not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), textarea, [contenteditable="true"]');
+    const visibleFields = [];
+    for (const field of allFields) {
+      const isVisible = await field.evaluate(el => {
+        const style = window.getComputedStyle(el);
+        const rect = el.getBoundingClientRect();
+        return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
+      });
+      if (isVisible) visibleFields.push(field);
+    }
 
-    const editorSelector = 'textarea, [contenteditable="true"]';
-    await page.waitForSelector(editorSelector, { timeout: 10000 });
-    await page.type(editorSelector, rewritten.body, { delay: 10 });
+    if (visibleFields.length === 0) {
+      throw new Error('لم يتم العثور على حقول نصية مرئية في صفحة المحرر');
+    }
 
+    console.log(`📋 تم العثور على ${visibleFields.length} حقول مرئية في المحرر، جاري تعبئة البيانات...`);
+
+    // الحقل الأول للعنوان
+    await fillElementSafely(page, visibleFields[0], rewritten.title);
+
+    // بقية الحقول للملخص والمحتوى
+    if (visibleFields.length >= 3) {
+      await fillElementSafely(page, visibleFields[1], rewritten.summary || rewritten.title);
+      await fillElementSafely(page, visibleFields[2], rewritten.body);
+    } else if (visibleFields.length === 2) {
+      await fillElementSafely(page, visibleFields[1], rewritten.body);
+    }
+
+    await new Promise(r => setTimeout(r, 1500));
+
+    // الضغط على زر النشر
     const publishClicked = await page.evaluate(() => {
-      const buttons = Array.from(document.querySelectorAll('button'));
-      const targetBtn = buttons.find(b => b.innerText.includes('نشر'));
+      const buttons = Array.from(document.querySelectorAll('button, a[role="button"]'));
+      const targetBtn = buttons.find(b => {
+        const t = (b.innerText || '').trim();
+        return t === 'نشر' || t.includes('نشر الخبر') || t.includes('نشر الآن') || t.includes('نشر') || t.toLowerCase().includes('publish');
+      });
       if (targetBtn) {
         targetBtn.click();
         return true;
@@ -262,14 +299,26 @@ async function run() {
     });
 
     if (!publishClicked) {
-      throw new Error('لم يتم العثور على زر النشر');
+      throw new Error('لم يتم العثور على زر النشر في الصفحة');
     }
+
+    await new Promise(r => setTimeout(r, 2000));
+
+    // في حال ظهور نافذة تأكيد للنشر
+    await page.evaluate(() => {
+      const confirmBtns = Array.from(document.querySelectorAll('button'));
+      const confirmBtn = confirmBtns.find(b => {
+        const t = (b.innerText || '').trim();
+        return t === 'تأكيد' || t === 'نعم' || t === 'نشر الآن';
+      });
+      if (confirmBtn) confirmBtn.click();
+    });
 
     await new Promise(r => setTimeout(r, 5000));
 
     const publishedUrl = await page.evaluate(() => {
       const linkEl = document.querySelector('a[href*="/n/"]');
-      return linkEl ? linkEl.href : 'https://news.moamlatone.com';
+      return linkEl ? linkEl.href : window.location.href;
     });
 
     console.log('🚀 تم النشر بنجاح! الرابط:', publishedUrl);
