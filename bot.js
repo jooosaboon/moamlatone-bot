@@ -62,6 +62,46 @@ function extractImageUrl(item) {
   return null;
 }
 
+// جلب النص الكامل للمقال من رابط المصدر الأصلي
+async function fetchFullArticleText(articleUrl, fallbackText) {
+  try {
+    const res = await fetch(articleUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+      }
+    });
+    if (!res.ok) return fallbackText;
+    const html = await res.text();
+
+    // استخراج فقرات المقال <p> وتنظيفها من الأكواد
+    const paragraphs = [];
+    const pMatches = html.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi);
+    for (const match of pMatches) {
+      const cleanText = match[1]
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&nbsp;/g, ' ')
+        .replace(/&quot;/g, '"')
+        .replace(/&amp;/g, '&')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      if (
+        cleanText.length > 45 &&
+        !cleanText.includes('جميع الحقوق محفوظة') &&
+        !cleanText.includes('اقرأ أيضاً') &&
+        !cleanText.includes('تابعوا آخر أخبار')
+      ) {
+        paragraphs.push(cleanText);
+      }
+    }
+
+    const fullText = paragraphs.slice(0, 12).join('\n\n');
+    return fullText.length > fallbackText.length ? fullText : fallbackText;
+  } catch (err) {
+    return fallbackText;
+  }
+}
+
 function downloadImage(url, dest) {
   return new Promise((resolve, reject) => {
     const client = url.startsWith('https') ? https : http;
@@ -85,35 +125,31 @@ function downloadImage(url, dest) {
 
 async function sendTelegramAlert(title, category, postUrl) {
   if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) {
-    console.log('⚠️ مفاتيح تليجرام غير مضبوطة');
-    return;
+    throw new Error('مفاتيح TELEGRAM_BOT_TOKEN أو TELEGRAM_CHAT_ID غير موجودة في GitHub Secrets');
   }
   const message = `✅ تم نشر خبر جديد على معاملات ONE\n\n📰 العنوان: ${title}\n📂 القسم: ${category}\n🔗 الرابط: ${postUrl}`;
   const url = `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`;
 
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: TELEGRAM_CHAT_ID,
-        text: message
-      })
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      console.error('❌ رفض تليجرام الإرسال:', JSON.stringify(data));
-    } else {
-      console.log('📩 تم إرسال إشعار تليجرام بنجاح!');
-    }
-  } catch (err) {
-    console.error('❌ خطأ شبكة في تليجرام:', err.message);
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      chat_id: TELEGRAM_CHAT_ID,
+      text: message
+    })
+  });
+
+  const data = await res.json();
+  if (!res.ok || !data.ok) {
+    throw new Error(`فشل إرسال إشعار تليجرام (${res.status}): ${JSON.stringify(data)}`);
   }
+  console.log('📩 تم إرسال إشعار تليجرام بنجاح!');
 }
 
-async function rewriteNewsWithGemini(title, content) {
+async function rewriteNewsWithGemini(title, fullContent) {
   const prompt = `أنت رئيس تحرير اقتصادي محترف لموقع "معاملات ONE".
-أعد صياغة الخبر الاقتصادي التالي بأسلوب صحفي حصري وجذاب ومتوافق مع السيو (SEO)، مع الحفاظ التام على الأرقام والحقائق دون أي اختلاق.
+أعد صياغة الخبر الاقتصادي التالي ليصبح مقالاً صحفياً شاملاً وحصرياً ومتوافقاً مع معايير السيو (SEO)، بحيث يتراوح طول النص الكامل في حقل "body" بين 300 إلى 420 كلمة (مقسم إلى 4 أو 5 فقرات مترابطة تشرح الخبر وتفاصيله وسياقه الاقتصادي بوضوح)، مع الالتزام التام بالأرقام والحقائق الواردة في النص الأصلي دون أي اختلاق.
+
 اختر القسم الأنسب للخبر بدقة من هذه القائمة الحصرية فقط:
 ["اقتصاد", "بنوك", "محافظ ومدفوعات", "أسواق", "شركات", "دليلك المالي"]
 (قواعد التصنيف: أخبار الذهب والعملات والبورصة والسلع -> "أسواق" | أخبار البنك المركزي والقروض والشهادات والفائدة -> "بنوك" | أخبار إنستاباي والمحافظ الإلكترونية والدفع الرقمي -> "محافظ ومدفوعات" | أخبار الشركات والاستثمارات والصفقات -> "شركات" | النصائح والشروحات -> "دليلك المالي" | الأخبار الاقتصادية العامة -> "اقتصاد").
@@ -121,13 +157,14 @@ async function rewriteNewsWithGemini(title, content) {
 أرجع النتيجة بصيغة JSON فقط بالشكل التالي دون أي نصوص إضافية:
 {
   "title": "عنوان صحفي جذاب ومختصر",
-  "summary": "ملخص موجز للخبر في سطر أو سطرين يظهر في القوائم وعلى واتساب",
-  "body": "نص الخبر الكامل مقسم لفقرات احترافية واضحة",
+  "summary": "ملخص موجز للخبر في سطرين يظهر في القوائم وعلى واتساب",
+  "body": "نص المقال الكامل المفصل (من 4 إلى 5 فقرات غنية بالتفاصيل)",
   "category": "اسم القسم من القائمة الحصرية"
 }
 
 العنوان الأصلي: ${title}
-التفاصيل: ${content}`;
+النص والتفاصيل الكاملة:
+${fullContent}`;
 
   const models = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
   let lastError = '';
@@ -139,7 +176,10 @@ async function rewriteNewsWithGemini(title, content) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { responseMimeType: 'application/json' }
+        generationConfig: {
+          responseMimeType: 'application/json',
+          temperature: 0.45
+        }
       })
     });
 
@@ -164,7 +204,7 @@ async function fillByPlaceholderOrSelector(page, selectors, value, useKeyboardTy
     if (el) {
       if (useKeyboardType) {
         await el.click();
-        await page.keyboard.type(value, { delay: 5 });
+        await page.keyboard.type(value, { delay: 3 });
       } else {
         await el.evaluate((node, val) => {
           node.focus();
@@ -204,10 +244,14 @@ async function run() {
 
         try {
           await downloadImage(imgUrl, tempImagePath);
+          const snippet = item.contentSnippet || item.content || item.title;
+          console.log(`🌐 جاري سحب النص الكامل للمقال من: ${item.link}`);
+          const fullText = await fetchFullArticleText(item.link, snippet);
+
           targetArticle = {
             link: item.link,
             title: item.title,
-            content: item.contentSnippet || item.content || item.title,
+            content: fullText,
             sourceName: feedObj.sourceName,
             imagePath: tempImagePath
           };
@@ -223,10 +267,10 @@ async function run() {
     return;
   }
 
-  console.log(`📰 الخبر المختار: ${targetArticle.title}`);
+  console.log(`📰 الخبر المختار: ${targetArticle.title} (طول النص المسحوب: ${targetArticle.content.length} حرف)`);
 
   const rewritten = await rewriteNewsWithGemini(targetArticle.title, targetArticle.content);
-  console.log(`✍️ العنوان الجديد: ${rewritten.title} | 📂 القسم: ${rewritten.category}`);
+  console.log(`✍️ العنوان الجديد: ${rewritten.title} | 📂 القسم: ${rewritten.category} | طول المقال: ${rewritten.body.length} حرف`);
 
   const browser = await puppeteer.launch({
     headless: 'new',
@@ -237,7 +281,6 @@ async function run() {
     const page = await browser.newPage();
     await page.setViewport({ width: 1440, height: 950 });
 
-    // 1. تسجيل الدخول
     await page.goto(STUDIO_LOGIN_URL, { waitUntil: 'networkidle2' });
     await new Promise(r => setTimeout(r, 2000));
 
@@ -257,11 +300,9 @@ async function run() {
       await new Promise(r => setTimeout(r, 4000));
     }
 
-    // 2. فتح صفحة خبر جديد
     await page.goto(STUDIO_NEW_URL, { waitUntil: 'networkidle2' });
     await new Promise(r => setTimeout(r, 3000));
 
-    // 3. رفع صورة الغلاف (شرط إجباري)
     const fileInput = await page.$('input[type="file"]');
     if (!fileInput) {
       throw new Error('لم يتم العثور على حقل رفع صورة الغلاف في الاستوديو');
@@ -270,52 +311,40 @@ async function run() {
     console.log('🖼️ تم رفع صورة الغلاف...');
     await new Promise(r => setTimeout(r, 3000));
 
-    // 4. اختيار القسم من القائمة المنسدلة <select>
-    const selectedCat = await page.evaluate((catName) => {
+    await page.evaluate((catName) => {
       const selectEl = document.querySelector('select');
-      if (!selectEl) return null;
+      if (!selectEl) return;
       const option = Array.from(selectEl.options).find(o => o.text.trim() === catName || o.text.includes(catName));
       if (option) {
         selectEl.value = option.value;
         selectEl.dispatchEvent(new Event('change', { bubbles: true }));
-        return option.text.trim();
       }
-      return null;
     }, rewritten.category);
-    console.log('📂 القسم المختار في القائمة:', selectedCat || 'الافتراضي (اقتصاد)');
 
-    // 5. تعبئة عنوان الخبر (placeholder="عنوان الخبر")
-    const titleFilled = await fillByPlaceholderOrSelector(page, [
+    await fillByPlaceholderOrSelector(page, [
       'input[placeholder*="عنوان الخبر"]',
       'textarea[placeholder*="عنوان الخبر"]',
       '[data-placeholder*="عنوان الخبر"]'
     ], rewritten.title);
-    console.log('📝 حقل العنوان:', titleFilled || 'غير موجود');
 
-    // 6. تعبئة الملخص (placeholder="ملخص في سطر أو اتنين...")
-    const summaryFilled = await fillByPlaceholderOrSelector(page, [
+    await fillByPlaceholderOrSelector(page, [
       'input[placeholder*="ملخص"]',
       'textarea[placeholder*="ملخص"]',
       '[data-placeholder*="ملخص"]'
     ], rewritten.summary || rewritten.title);
-    console.log('📝 حقل الملخص:', summaryFilled || 'غير موجود');
 
-    // 7. تعبئة نص الخبر (محرر النصوص الرئيسي: "اكتب نص الخبر هنا...")
-    const bodyFilled = await fillByPlaceholderOrSelector(page, [
+    await fillByPlaceholderOrSelector(page, [
       '[contenteditable="true"]',
       'textarea[placeholder*="اكتب نص الخبر"]',
       '.ProseMirror',
       '.ql-editor'
     ], rewritten.body, true);
-    console.log('📝 حقل نص الخبر:', bodyFilled || 'غير موجود');
 
-    // 8. تعبئة خانات المصدر الاختيارية في الشريط الجانبي (إن وُجدت)
     await fillByPlaceholderOrSelector(page, ['input[placeholder*="البنك المركزي"]'], targetArticle.sourceName);
     await fillByPlaceholderOrSelector(page, ['input[placeholder*="https://"]'], targetArticle.link);
 
     await new Promise(r => setTimeout(r, 1500));
 
-    // 9. الضغط على زر "نشر" الأخضر الداكن في أعلى اليسار
     const publishClicked = await page.evaluate(() => {
       const buttons = Array.from(document.querySelectorAll('button'));
       const publishBtn = buttons.find(b => (b.innerText || '').trim() === 'نشر');
@@ -333,32 +362,17 @@ async function run() {
 
     await new Promise(r => setTimeout(r, 5000));
 
-    // 10. التحقق من نشر الخبر وجلب الرابط الحقيقي من الاستوديو أو الموقع
-    const statusCheck = await page.evaluate(() => {
-      const badge = document.body.innerText.includes('منشور');
-      const newsLink = document.querySelector('a[href*="/n/"]');
-      return {
-        isPublishedText: badge,
-        currentUrl: window.location.href,
-        postUrl: newsLink ? newsLink.href : null
-      };
-    });
-
-    console.log('📊 حالة ما بعد النشر:', JSON.stringify(statusCheck));
-
-    // إذا انتقل لقائمة الأخبار أو تغيرت حالة المسودة، نجلب رابط آخر خبر من الصفحة الرئيسية للموقع
-    let finalPostUrl = statusCheck.postUrl;
-    if (!finalPostUrl) {
-      await page.goto('https://news.moamlatone.com', { waitUntil: 'networkidle2' });
-      await new Promise(r => setTimeout(r, 2000));
-      finalPostUrl = await page.evaluate((expectedTitle) => {
-        const links = Array.from(document.querySelectorAll('a[href*="/n/"]'));
-        const matched = links.find(a => (a.innerText || '').includes(expectedTitle.slice(0, 15)));
-        return matched ? matched.href : (links[0] ? links[0].href : 'https://news.moamlatone.com');
-      }, rewritten.title);
-    }
+    await page.goto('https://news.moamlatone.com', { waitUntil: 'networkidle2' });
+    await new Promise(r => setTimeout(r, 2000));
+    const finalPostUrl = await page.evaluate((expectedTitle) => {
+      const links = Array.from(document.querySelectorAll('a[href*="/n/"]'));
+      const matched = links.find(a => (a.innerText || '').includes(expectedTitle.slice(0, 15)));
+      return matched ? matched.href : (links[0] ? links[0].href : 'https://news.moamlatone.com');
+    }, rewritten.title);
 
     console.log('🚀 رابط الخبر النهائي:', finalPostUrl);
+
+    // إرسال إشعار تليجرام (يرمي خطأ صريح في السجل إذا فشل)
     await sendTelegramAlert(rewritten.title, rewritten.category, finalPostUrl);
 
     published.push(targetArticle.link);
