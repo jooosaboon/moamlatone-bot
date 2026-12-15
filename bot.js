@@ -14,11 +14,10 @@ const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID;
 const STUDIO_LOGIN_URL = 'https://news.moamlatone.com/studio';
 const STUDIO_NEW_URL = 'https://news.moamlatone.com/studio/#/new';
 
-// مصادر RSS اقتصادية نشطة وتجلب صوراً بارزة
 const RSS_FEEDS = [
-  'https://www.youm7.com/rss/SectionRss?SectionID=297', // اليوم السابع - اقتصاد وبورصة
-  'https://www.youm7.com/rss/SectionRss?SectionID=319', // اليوم السابع - أخبار عاجلة
-  'https://www.youm7.com/rss/SectionRss?SectionID=203'  // اليوم السابع - أخبار مصر
+  'https://www.youm7.com/rss/SectionRss?SectionID=297',
+  'https://www.youm7.com/rss/SectionRss?SectionID=319',
+  'https://www.youm7.com/rss/SectionRss?SectionID=203'
 ];
 
 const parser = new Parser({
@@ -254,4 +253,4 @@ async function run() {
 run().catch(err => {
   console.error('فشلت العملية:', err);
   process.exit(1);
-});ر
+});
