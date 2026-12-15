@@ -4,9 +4,8 @@ const https = require('https');
 const http = require('http');
 const Parser = require('rss-parser');
 const puppeteer = require('puppeteer');
-const { GoogleGenerativeAI } = require('@google/generative-ai');
 
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
+const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
 const STUDIO_USER = process.env.STUDIO_USER;
 const STUDIO_PASS = process.env.STUDIO_PASS;
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
@@ -15,13 +14,11 @@ const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID;
 const STUDIO_LOGIN_URL = 'https://news.moamlatone.com/studio';
 const STUDIO_NEW_URL = 'https://news.moamlatone.com/studio/#/new';
 
-// روابط RSS اقتصادية موثوقة وتدعم الصور
 const RSS_FEEDS = [
-  'https://www.youm7.com/rss/SectionRss?SectionID=297',       // اليوم السابع - اقتصاد وبورصة
-  'https://amwalalghad.com/feed/',                            // أموال الغد
-  'https://www.almasryalyoum.com/rss/rssfeeds?sectionId=4',   // المصري اليوم - اقتصاد
-  'https://www.elwatannews.com/home/rssfeeds?sectionId=77',   // الوطن - اقتصاد
-  'https://www.cnbcarabia.com/rss/latest'                     // CNBC عربية
+  'https://www.youm7.com/rss/SectionRss?SectionID=297', // اليوم السابع - اقتصاد وبورصة
+  'https://www.youm7.com/rss/SectionRss?SectionID=319', // اليوم السابع - أخبار عاجلة
+  'https://www.arabfinance.com/rss/news',               // عرب فاينانس - اقتصاد وبورصة
+  'https://www.albawabhnews.com/rss.aspx?id=6'          // البوابة نيوز - اقتصاد
 ];
 
 const parser = new Parser({
@@ -38,8 +35,6 @@ const parser = new Parser({
     'Accept': 'application/rss+xml, application/xml, text/xml, */*'
   }
 });
-
-const genAI = new GoogleGenerativeAI(GEMINI_API_KEY);
 
 function extractImageUrl(item) {
   if (item.enclosure && item.enclosure.url && item.enclosure.url.match(/\.(jpg|jpeg|png|webp)/i)) {
@@ -97,9 +92,7 @@ async function sendTelegramAlert(title, category, postUrl) {
 }
 
 async function rewriteNewsWithGemini(title, content) {
-  const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash-lite' });
-  const prompt = `
-أنت رئيس تحرير اقتصادي محترف لموقع "معاملات ون".
+  const prompt = `أنت رئيس تحرير اقتصادي محترف لموقع "معاملات ون".
 أعد صياغة الخبر الاقتصادي التالي بأسلوب صحفي حصري وجذاب ومتوافق مع السيو (SEO)، مع الحفاظ التام على الأرقام والحقائق دون أي اختلاق.
 أرجع النتيجة بصيغة JSON فقط بالشكل التالي دون أي نصوص إضافية:
 {
@@ -110,12 +103,32 @@ async function rewriteNewsWithGemini(title, content) {
 }
 
 العنوان الأصلي: ${title}
-التفاصيل: ${content}
-`;
+التفاصيل: ${content}`;
 
-  const result = await model.generateContent(prompt);
-  const text = result.response.text().replace(/```json|```/g, '').trim();
-  return JSON.parse(text);
+  const models = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+  let lastError = '';
+
+  for (const modelName of models) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { responseMimeType: 'application/json' }
+      })
+    });
+
+    const data = await response.json();
+    if (response.ok && data.candidates && data.candidates[0]?.content?.parts?.[0]?.text) {
+      const rawText = data.candidates[0].content.parts[0].text.replace(/```json|```/g, '').trim();
+      return JSON.parse(rawText);
+    }
+    lastError = `${modelName}: ${data.error?.message || response.statusText}`;
+    console.log(`⚠️ محاولة الموديل ${lastError}`);
+  }
+
+  throw new Error(`فشل الاتصال بجميع موديلات Gemini -> ${lastError}`);
 }
 
 async function run() {
