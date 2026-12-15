@@ -14,11 +14,11 @@ const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID;
 const STUDIO_LOGIN_URL = 'https://news.moamlatone.com/studio';
 const STUDIO_NEW_URL = 'https://news.moamlatone.com/studio/#/new';
 
+// مصادر RSS اقتصادية نشطة وتجلب صوراً بارزة
 const RSS_FEEDS = [
   'https://www.youm7.com/rss/SectionRss?SectionID=297', // اليوم السابع - اقتصاد وبورصة
   'https://www.youm7.com/rss/SectionRss?SectionID=319', // اليوم السابع - أخبار عاجلة
-  'https://www.arabfinance.com/rss/news',               // عرب فاينانس - اقتصاد وبورصة
-  'https://www.albawabhnews.com/rss.aspx?id=6'          // البوابة نيوز - اقتصاد
+  'https://www.youm7.com/rss/SectionRss?SectionID=203'  // اليوم السابع - أخبار مصر
 ];
 
 const parser = new Parser({
@@ -105,7 +105,7 @@ async function rewriteNewsWithGemini(title, content) {
 العنوان الأصلي: ${title}
 التفاصيل: ${content}`;
 
-  const models = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+  const models = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
   let lastError = '';
 
   for (const modelName of models) {
@@ -128,7 +128,7 @@ async function rewriteNewsWithGemini(title, content) {
     console.log(`⚠️ محاولة الموديل ${lastError}`);
   }
 
-  throw new Error(`فشل الاتصال بجميع موديلات Gemini -> ${lastError}`);
+  throw new Error(`فشل الاتصال بموديلات Gemini -> ${lastError}`);
 }
 
 async function run() {
@@ -254,4 +254,4 @@ async function run() {
 run().catch(err => {
   console.error('فشلت العملية:', err);
   process.exit(1);
-});
+});ر
