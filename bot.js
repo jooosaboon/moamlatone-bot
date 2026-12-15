@@ -14,10 +14,19 @@ const TELEGRAM_CHAT_ID = (process.env.TELEGRAM_CHAT_ID || '').trim();
 const STUDIO_LOGIN_URL = 'https://news.moamlatone.com/studio';
 const STUDIO_NEW_URL = 'https://news.moamlatone.com/studio/#/new';
 
+const SITE_CATEGORIES = [
+  'اقتصاد',
+  'بنوك',
+  'محافظ ومدفوعات',
+  'أسواق',
+  'شركات',
+  'دليلك المالي'
+];
+
 const RSS_FEEDS = [
-  'https://www.youm7.com/rss/SectionRss?SectionID=297',
-  'https://www.youm7.com/rss/SectionRss?SectionID=319',
-  'https://www.youm7.com/rss/SectionRss?SectionID=203'
+  { url: 'https://www.youm7.com/rss/SectionRss?SectionID=297', sourceName: 'اليوم السابع' },
+  { url: 'https://www.youm7.com/rss/SectionRss?SectionID=319', sourceName: 'اليوم السابع' },
+  { url: 'https://www.youm7.com/rss/SectionRss?SectionID=203', sourceName: 'اليوم السابع' }
 ];
 
 const parser = new Parser({
@@ -75,30 +84,46 @@ function downloadImage(url, dest) {
 }
 
 async function sendTelegramAlert(title, category, postUrl) {
-  if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) return;
-  const message = `✅ *تم نشر خبر جديد على معاملات ون*\n\n📰 *العنوان:* ${title}\n📂 *القسم:* ${category}\n🔗 *الرابط:* ${postUrl}`;
+  if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) {
+    console.log('⚠️ مفاتيح تليجرام غير مضبوطة');
+    return;
+  }
+  const message = `✅ تم نشر خبر جديد على معاملات ONE\n\n📰 العنوان: ${title}\n📂 القسم: ${category}\n🔗 الرابط: ${postUrl}`;
   const url = `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`;
 
-  await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      chat_id: TELEGRAM_CHAT_ID,
-      text: message,
-      parse_mode: 'Markdown'
-    })
-  }).catch(err => console.error('خطأ في إرسال إشعار تليجرام:', err.message));
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: TELEGRAM_CHAT_ID,
+        text: message
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      console.error('❌ رفض تليجرام الإرسال:', JSON.stringify(data));
+    } else {
+      console.log('📩 تم إرسال إشعار تليجرام بنجاح!');
+    }
+  } catch (err) {
+    console.error('❌ خطأ شبكة في تليجرام:', err.message);
+  }
 }
 
 async function rewriteNewsWithGemini(title, content) {
-  const prompt = `أنت رئيس تحرير اقتصادي محترف لموقع "معاملات ون".
+  const prompt = `أنت رئيس تحرير اقتصادي محترف لموقع "معاملات ONE".
 أعد صياغة الخبر الاقتصادي التالي بأسلوب صحفي حصري وجذاب ومتوافق مع السيو (SEO)، مع الحفاظ التام على الأرقام والحقائق دون أي اختلاق.
+اختر القسم الأنسب للخبر بدقة من هذه القائمة الحصرية فقط:
+["اقتصاد", "بنوك", "محافظ ومدفوعات", "أسواق", "شركات", "دليلك المالي"]
+(قواعد التصنيف: أخبار الذهب والعملات والبورصة والسلع -> "أسواق" | أخبار البنك المركزي والقروض والشهادات والفائدة -> "بنوك" | أخبار إنستاباي والمحافظ الإلكترونية والدفع الرقمي -> "محافظ ومدفوعات" | أخبار الشركات والاستثمارات والصفقات -> "شركات" | النصائح والشروحات -> "دليلك المالي" | الأخبار الاقتصادية العامة -> "اقتصاد").
+
 أرجع النتيجة بصيغة JSON فقط بالشكل التالي دون أي نصوص إضافية:
 {
   "title": "عنوان صحفي جذاب ومختصر",
-  "summary": "مقدمة موجزة للخبر في سطرين",
-  "body": "نص الخبر الكامل مقسم لفقرات احترافية",
-  "category": "اقتصاد"
+  "summary": "ملخص موجز للخبر في سطر أو سطرين يظهر في القوائم وعلى واتساب",
+  "body": "نص الخبر الكامل مقسم لفقرات احترافية واضحة",
+  "category": "اسم القسم من القائمة الحصرية"
 }
 
 العنوان الأصلي: ${title}
@@ -121,35 +146,47 @@ async function rewriteNewsWithGemini(title, content) {
     const data = await response.json();
     if (response.ok && data.candidates && data.candidates[0]?.content?.parts?.[0]?.text) {
       const rawText = data.candidates[0].content.parts[0].text.replace(/```json|```/g, '').trim();
-      return JSON.parse(rawText);
+      const parsed = JSON.parse(rawText);
+      if (!SITE_CATEGORIES.includes(parsed.category)) {
+        parsed.category = 'اقتصاد';
+      }
+      return parsed;
     }
     lastError = `${modelName}: ${data.error?.message || response.statusText}`;
-    console.log(`⚠️ محاولة الموديل ${lastError}`);
   }
 
   throw new Error(`فشل الاتصال بموديلات Gemini -> ${lastError}`);
 }
 
-async function fillElementSafely(page, elementHandle, value) {
-  await elementHandle.evaluate((el, val) => {
-    el.focus();
-    if (el.isContentEditable) {
-      el.innerText = val;
-    } else {
-      const proto = el.tagName === 'TEXTAREA'
-        ? window.HTMLTextAreaElement.prototype
-        : window.HTMLInputElement.prototype;
-      const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-      if (nativeSetter) {
-        nativeSetter.call(el, val);
+async function fillByPlaceholderOrSelector(page, selectors, value, useKeyboardType = false) {
+  for (const sel of selectors) {
+    const el = await page.$(sel);
+    if (el) {
+      if (useKeyboardType) {
+        await el.click();
+        await page.keyboard.type(value, { delay: 5 });
       } else {
-        el.value = val;
+        await el.evaluate((node, val) => {
+          node.focus();
+          if (node.isContentEditable) {
+            node.innerText = val;
+          } else {
+            const proto = node.tagName === 'TEXTAREA'
+              ? window.HTMLTextAreaElement.prototype
+              : window.HTMLInputElement.prototype;
+            const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+            if (setter) setter.call(node, val);
+            else node.value = val;
+          }
+          node.dispatchEvent(new Event('input', { bubbles: true }));
+          node.dispatchEvent(new Event('change', { bubbles: true }));
+          node.dispatchEvent(new Event('blur', { bubbles: true }));
+        }, value);
       }
+      return sel;
     }
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-    el.dispatchEvent(new Event('blur', { bubbles: true }));
-  }, value);
+  }
+  return null;
 }
 
 async function run() {
@@ -157,36 +194,28 @@ async function run() {
   let targetArticle = null;
   const tempImagePath = path.join(__dirname, 'temp_cover.jpg');
 
-  console.log('=== بدء فحص مصادر الـ RSS ===');
-  for (const feedUrl of RSS_FEEDS) {
+  for (const feedObj of RSS_FEEDS) {
     try {
-      const feed = await parser.parseURL(feedUrl);
-      const itemsWithImages = feed.items.filter(item => extractImageUrl(item) !== null);
-      console.log(`✅ [شغال] ${feedUrl} -> إجمالي: ${feed.items.length} | بصور: ${itemsWithImages.length}`);
+      const feed = await parser.parseURL(feedObj.url);
+      for (const item of feed.items.slice(0, 8)) {
+        if (published.includes(item.link)) continue;
+        const imgUrl = extractImageUrl(item);
+        if (!imgUrl) continue;
 
-      if (!targetArticle) {
-        for (const item of feed.items.slice(0, 8)) {
-          if (published.includes(item.link)) continue;
-          const imgUrl = extractImageUrl(item);
-          if (!imgUrl) continue;
-
-          try {
-            await downloadImage(imgUrl, tempImagePath);
-            targetArticle = {
-              link: item.link,
-              title: item.title,
-              content: item.contentSnippet || item.content || item.title,
-              imagePath: tempImagePath
-            };
-            break;
-          } catch (imgErr) {
-            console.log(`⚠️ تعذر تحميل صورة الخبر (${item.title}): ${imgErr.message}`);
-          }
-        }
+        try {
+          await downloadImage(imgUrl, tempImagePath);
+          targetArticle = {
+            link: item.link,
+            title: item.title,
+            content: item.contentSnippet || item.content || item.title,
+            sourceName: feedObj.sourceName,
+            imagePath: tempImagePath
+          };
+          break;
+        } catch (imgErr) {}
       }
-    } catch (err) {
-      console.error(`❌ [معطل] ${feedUrl} -> ${err.message}`);
-    }
+      if (targetArticle) break;
+    } catch (err) {}
   }
 
   if (!targetArticle) {
@@ -197,7 +226,7 @@ async function run() {
   console.log(`📰 الخبر المختار: ${targetArticle.title}`);
 
   const rewritten = await rewriteNewsWithGemini(targetArticle.title, targetArticle.content);
-  console.log(`✍️ تم إعادة الصياغة: ${rewritten.title}`);
+  console.log(`✍️ العنوان الجديد: ${rewritten.title} | 📂 القسم: ${rewritten.category}`);
 
   const browser = await puppeteer.launch({
     headless: 'new',
@@ -206,124 +235,131 @@ async function run() {
 
   try {
     const page = await browser.newPage();
-    await page.setViewport({ width: 1366, height: 900 });
+    await page.setViewport({ width: 1440, height: 950 });
 
-    console.log('🔐 جاري تسجيل الدخول إلى الاستوديو...');
+    // 1. تسجيل الدخول
     await page.goto(STUDIO_LOGIN_URL, { waitUntil: 'networkidle2' });
     await new Promise(r => setTimeout(r, 2000));
 
     const passInput = await page.$('input[type="password"]');
     if (passInput) {
-      const userInput = await page.$('input[type="text"], input[type="email"], input:not([type="password"]):not([type="hidden"])');
-      if (userInput) {
-        await fillElementSafely(page, userInput, STUDIO_USER);
-      }
-      await fillElementSafely(page, passInput, STUDIO_PASS);
-
-      const loginClicked = await page.evaluate(() => {
-        const btns = Array.from(document.querySelectorAll('button, input[type="submit"], a[role="button"]'));
-        const target = btns.find(b => {
-          const txt = (b.innerText || b.value || '').trim();
-          return txt.includes('دخول') || txt.includes('تسجيل') || txt.toLowerCase().includes('login') || txt.toLowerCase().includes('sign');
-        }) || btns[0];
-        if (target) {
-          target.click();
-          return true;
-        }
+      await fillByPlaceholderOrSelector(page, ['input[type="email"]', 'input[type="text"]'], STUDIO_USER);
+      await fillByPlaceholderOrSelector(page, ['input[type="password"]'], STUDIO_PASS);
+      const clicked = await page.evaluate(() => {
+        const btn = Array.from(document.querySelectorAll('button, input[type="submit"]')).find(b => {
+          const t = (b.innerText || b.value || '').trim();
+          return t.includes('دخول') || t.includes('تسجيل') || t.toLowerCase().includes('login');
+        }) || document.querySelector('button');
+        if (btn) { btn.click(); return true; }
         return false;
       });
-
-      if (!loginClicked) {
-        await page.keyboard.press('Enter');
-      }
+      if (!clicked) await page.keyboard.press('Enter');
       await new Promise(r => setTimeout(r, 4000));
     }
 
-    console.log('📝 جاري فتح محرر الأخبار الجديد...');
+    // 2. فتح صفحة خبر جديد
     await page.goto(STUDIO_NEW_URL, { waitUntil: 'networkidle2' });
-    await new Promise(r => setTimeout(r, 3500));
+    await new Promise(r => setTimeout(r, 3000));
 
-    // رفع الصورة البارزة (شرط إجباري)
+    // 3. رفع صورة الغلاف (شرط إجباري)
     const fileInput = await page.$('input[type="file"]');
     if (!fileInput) {
-      throw new Error('لم يتم العثور على حقل رفع الصورة في الاستوديو - تم إلغاء النشر');
+      throw new Error('لم يتم العثور على حقل رفع صورة الغلاف في الاستوديو');
     }
-
-    console.log('🖼️ جاري رفع الصورة البارزة...');
     await fileInput.uploadFile(targetArticle.imagePath);
-    await new Promise(r => setTimeout(r, 3500));
+    console.log('🖼️ تم رفع صورة الغلاف...');
+    await new Promise(r => setTimeout(r, 3000));
 
-    // جمع كافة الحقول المرئية في المحرر
-    const allFields = await page.$$('input:not([type="file"]):not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), textarea, [contenteditable="true"]');
-    const visibleFields = [];
-    for (const field of allFields) {
-      const isVisible = await field.evaluate(el => {
-        const style = window.getComputedStyle(el);
-        const rect = el.getBoundingClientRect();
-        return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
-      });
-      if (isVisible) visibleFields.push(field);
-    }
+    // 4. اختيار القسم من القائمة المنسدلة <select>
+    const selectedCat = await page.evaluate((catName) => {
+      const selectEl = document.querySelector('select');
+      if (!selectEl) return null;
+      const option = Array.from(selectEl.options).find(o => o.text.trim() === catName || o.text.includes(catName));
+      if (option) {
+        selectEl.value = option.value;
+        selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+        return option.text.trim();
+      }
+      return null;
+    }, rewritten.category);
+    console.log('📂 القسم المختار في القائمة:', selectedCat || 'الافتراضي (اقتصاد)');
 
-    if (visibleFields.length === 0) {
-      throw new Error('لم يتم العثور على حقول نصية مرئية في صفحة المحرر');
-    }
+    // 5. تعبئة عنوان الخبر (placeholder="عنوان الخبر")
+    const titleFilled = await fillByPlaceholderOrSelector(page, [
+      'input[placeholder*="عنوان الخبر"]',
+      'textarea[placeholder*="عنوان الخبر"]',
+      '[data-placeholder*="عنوان الخبر"]'
+    ], rewritten.title);
+    console.log('📝 حقل العنوان:', titleFilled || 'غير موجود');
 
-    console.log(`📋 تم العثور على ${visibleFields.length} حقول مرئية في المحرر، جاري تعبئة البيانات...`);
+    // 6. تعبئة الملخص (placeholder="ملخص في سطر أو اتنين...")
+    const summaryFilled = await fillByPlaceholderOrSelector(page, [
+      'input[placeholder*="ملخص"]',
+      'textarea[placeholder*="ملخص"]',
+      '[data-placeholder*="ملخص"]'
+    ], rewritten.summary || rewritten.title);
+    console.log('📝 حقل الملخص:', summaryFilled || 'غير موجود');
 
-    // الحقل الأول للعنوان
-    await fillElementSafely(page, visibleFields[0], rewritten.title);
+    // 7. تعبئة نص الخبر (محرر النصوص الرئيسي: "اكتب نص الخبر هنا...")
+    const bodyFilled = await fillByPlaceholderOrSelector(page, [
+      '[contenteditable="true"]',
+      'textarea[placeholder*="اكتب نص الخبر"]',
+      '.ProseMirror',
+      '.ql-editor'
+    ], rewritten.body, true);
+    console.log('📝 حقل نص الخبر:', bodyFilled || 'غير موجود');
 
-    // بقية الحقول للملخص والمحتوى
-    if (visibleFields.length >= 3) {
-      await fillElementSafely(page, visibleFields[1], rewritten.summary || rewritten.title);
-      await fillElementSafely(page, visibleFields[2], rewritten.body);
-    } else if (visibleFields.length === 2) {
-      await fillElementSafely(page, visibleFields[1], rewritten.body);
-    }
+    // 8. تعبئة خانات المصدر الاختيارية في الشريط الجانبي (إن وُجدت)
+    await fillByPlaceholderOrSelector(page, ['input[placeholder*="البنك المركزي"]'], targetArticle.sourceName);
+    await fillByPlaceholderOrSelector(page, ['input[placeholder*="https://"]'], targetArticle.link);
 
     await new Promise(r => setTimeout(r, 1500));
 
-    // الضغط على زر النشر
+    // 9. الضغط على زر "نشر" الأخضر الداكن في أعلى اليسار
     const publishClicked = await page.evaluate(() => {
-      const buttons = Array.from(document.querySelectorAll('button, a[role="button"]'));
-      const targetBtn = buttons.find(b => {
-        const t = (b.innerText || '').trim();
-        return t === 'نشر' || t.includes('نشر الخبر') || t.includes('نشر الآن') || t.includes('نشر') || t.toLowerCase().includes('publish');
-      });
-      if (targetBtn) {
-        targetBtn.click();
+      const buttons = Array.from(document.querySelectorAll('button'));
+      const publishBtn = buttons.find(b => (b.innerText || '').trim() === 'نشر');
+      if (publishBtn) {
+        publishBtn.click();
         return true;
       }
       return false;
     });
 
     if (!publishClicked) {
-      throw new Error('لم يتم العثور على زر النشر في الصفحة');
+      throw new Error('لم يتم العثور على زر "نشر"');
     }
-
-    await new Promise(r => setTimeout(r, 2000));
-
-    // في حال ظهور نافذة تأكيد للنشر
-    await page.evaluate(() => {
-      const confirmBtns = Array.from(document.querySelectorAll('button'));
-      const confirmBtn = confirmBtns.find(b => {
-        const t = (b.innerText || '').trim();
-        return t === 'تأكيد' || t === 'نعم' || t === 'نشر الآن';
-      });
-      if (confirmBtn) confirmBtn.click();
-    });
+    console.log('🖱️ تم الضغط على زر "نشر"...');
 
     await new Promise(r => setTimeout(r, 5000));
 
-    const publishedUrl = await page.evaluate(() => {
-      const linkEl = document.querySelector('a[href*="/n/"]');
-      return linkEl ? linkEl.href : window.location.href;
+    // 10. التحقق من نشر الخبر وجلب الرابط الحقيقي من الاستوديو أو الموقع
+    const statusCheck = await page.evaluate(() => {
+      const badge = document.body.innerText.includes('منشور');
+      const newsLink = document.querySelector('a[href*="/n/"]');
+      return {
+        isPublishedText: badge,
+        currentUrl: window.location.href,
+        postUrl: newsLink ? newsLink.href : null
+      };
     });
 
-    console.log('🚀 تم النشر بنجاح! الرابط:', publishedUrl);
+    console.log('📊 حالة ما بعد النشر:', JSON.stringify(statusCheck));
 
-    await sendTelegramAlert(rewritten.title, rewritten.category, publishedUrl);
+    // إذا انتقل لقائمة الأخبار أو تغيرت حالة المسودة، نجلب رابط آخر خبر من الصفحة الرئيسية للموقع
+    let finalPostUrl = statusCheck.postUrl;
+    if (!finalPostUrl) {
+      await page.goto('https://news.moamlatone.com', { waitUntil: 'networkidle2' });
+      await new Promise(r => setTimeout(r, 2000));
+      finalPostUrl = await page.evaluate((expectedTitle) => {
+        const links = Array.from(document.querySelectorAll('a[href*="/n/"]'));
+        const matched = links.find(a => (a.innerText || '').includes(expectedTitle.slice(0, 15)));
+        return matched ? matched.href : (links[0] ? links[0].href : 'https://news.moamlatone.com');
+      }, rewritten.title);
+    }
+
+    console.log('🚀 رابط الخبر النهائي:', finalPostUrl);
+    await sendTelegramAlert(rewritten.title, rewritten.category, finalPostUrl);
 
     published.push(targetArticle.link);
     if (published.length > 500) published = published.slice(-500);
