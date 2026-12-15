@@ -62,7 +62,6 @@ function extractImageUrl(item) {
   return null;
 }
 
-// جلب النص الكامل للمقال من رابط المصدر الأصلي
 async function fetchFullArticleText(articleUrl, fallbackText) {
   try {
     const res = await fetch(articleUrl, {
@@ -73,7 +72,6 @@ async function fetchFullArticleText(articleUrl, fallbackText) {
     if (!res.ok) return fallbackText;
     const html = await res.text();
 
-    // استخراج فقرات المقال <p> وتنظيفها من الأكواد
     const paragraphs = [];
     const pMatches = html.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi);
     for (const match of pMatches) {
@@ -362,22 +360,29 @@ async function run() {
 
     await new Promise(r => setTimeout(r, 5000));
 
+    // حفظ الرابط الأصلي في الأرشيف فور إتمام النشر في الاستوديو لمنع التكرار
+    published.push(targetArticle.link);
+    if (published.length > 500) published = published.slice(-500);
+    fs.writeFileSync('published.json', JSON.stringify(published, null, 2));
+
+    // جلب رابط الخبر الحقيقي بمطابقة العنوان أو استبعاد الخبر المثبت
     await page.goto('https://news.moamlatone.com', { waitUntil: 'networkidle2' });
     await new Promise(r => setTimeout(r, 2000));
     const finalPostUrl = await page.evaluate((expectedTitle) => {
+      const keywords = expectedTitle.split(' ').filter(w => w.length > 3).slice(0, 3);
       const links = Array.from(document.querySelectorAll('a[href*="/n/"]'));
-      const matched = links.find(a => (a.innerText || '').includes(expectedTitle.slice(0, 15)));
-      return matched ? matched.href : (links[0] ? links[0].href : 'https://news.moamlatone.com');
+      const matched = links.find(a => {
+        const txt = a.innerText || '';
+        return keywords.some(kw => txt.includes(kw));
+      });
+      if (matched) return matched.href;
+      const nonPinned = links.find(a => !a.href.includes('evergrow-45-billion-debt'));
+      return nonPinned ? nonPinned.href : 'https://news.moamlatone.com';
     }, rewritten.title);
 
     console.log('🚀 رابط الخبر النهائي:', finalPostUrl);
 
-    // إرسال إشعار تليجرام (يرمي خطأ صريح في السجل إذا فشل)
     await sendTelegramAlert(rewritten.title, rewritten.category, finalPostUrl);
-
-    published.push(targetArticle.link);
-    if (published.length > 500) published = published.slice(-500);
-    fs.writeFileSync('published.json', JSON.stringify(published, null, 2));
 
   } finally {
     if (fs.existsSync(tempImagePath)) fs.unlinkSync(tempImagePath);
