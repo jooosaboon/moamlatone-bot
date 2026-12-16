@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: moamlatone-bot-lock
+  cancel-in-progress: false
+
 jobs:
   publish-news:
     runs-on: ubuntu-latest
