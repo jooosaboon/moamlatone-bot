@@ -2,7 +2,7 @@ name: MoamlatOne 24/7 Auto Publisher
 
 on:
   schedule:
-    - cron: '*/15 * * * *'
+    - cron: '0 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -11,14 +11,15 @@ permissions:
 jobs:
   publish-news:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
-          node-version: '20'
+          node-version: '24'
 
       - name: Install dependencies
         run: npm install
@@ -34,7 +35,7 @@ jobs:
 
       - name: Save published links archive
         run: |
-          git config --local user.email "bot@moamlatone.com"
-          git config --local user.name "MoamlatOne Bot"
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
           git add published.json
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Update published news archive" && git push)
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Update published archive" && git push)
