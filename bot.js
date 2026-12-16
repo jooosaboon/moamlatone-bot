@@ -14,6 +14,9 @@ const TELEGRAM_CHAT_ID = (process.env.TELEGRAM_CHAT_ID || '').trim();
 const STUDIO_LOGIN_URL = 'https://news.moamlatone.com/studio';
 const STUDIO_NEW_URL = 'https://news.moamlatone.com/studio/#/new';
 
+// عدد الأخبار المطلوب نشرها في كل دورة تشغيل
+const ARTICLES_PER_RUN = 3;
+
 const SITE_CATEGORIES = [
   'اقتصاد',
   'بنوك',
@@ -23,16 +26,18 @@ const SITE_CATEGORIES = [
   'دليلك المالي'
 ];
 
-// مصادر RSS متنوعة لتغطية كافة أقسام الموقع (بنوك، شركات، مدفوعات، أسواق، اقتصاد)
+// مصادر اقتصادية ومصرفية متعددة (اليوم السابع، المصري اليوم، مصراوي، الأهرام، جوجل نيوز الاقتصادي)
 const RSS_FEEDS = [
-  { url: 'https://www.youm7.com/rss/SectionRss?SectionID=297', sourceName: 'اليوم السابع' }, // اقتصاد وبورصة
-  { url: 'https://www.youm7.com/rss/SectionRss?SectionID=319', sourceName: 'اليوم السابع' }, // أخبار عاجلة
-  { url: 'https://www.youm7.com/rss/SectionRss?SectionID=203', sourceName: 'اليوم السابع' }, // أخبار مصر
-  { url: 'https://www.youm7.com/rss/SectionRss?SectionID=332', sourceName: 'اليوم السابع' }, // عقارات واستثمار
-  { url: 'https://www.youm7.com/rss/SectionRss?SectionID=328', sourceName: 'اليوم السابع' }  // علوم وتكنولوجيا ومدفوعات
+  { url: 'https://www.youm7.com/rss/SectionRss?SectionID=297', sourceName: 'اليوم السابع', strictFilter: false },
+  { url: 'https://www.youm7.com/rss/SectionRss?SectionID=332', sourceName: 'اليوم السابع', strictFilter: false },
+  { url: 'https://www.almasryalyoum.com/rss/rssfeeds?sectionId=4', sourceName: 'المصري اليوم', strictFilter: false },
+  { url: 'https://www.masrawy.com/rss/feed/223', sourceName: 'مصراوي', strictFilter: false },
+  { url: 'https://gate.ahram.org.eg/Rss/24.aspx', sourceName: 'بوابة الأهرام', strictFilter: false },
+  { url: 'https://news.google.com/rss/search?q=البنك+المركزي+المصري+OR+بنوك+مصر&hl=ar&gl=EG&ceid=EG:ar', sourceName: 'اقتصاد وبنوك', strictFilter: false },
+  { url: 'https://news.google.com/rss/search?q=إنستاباي+OR+محافظ+إلكترونية+OR+المدفوعات+الرقمية+مصر&hl=ar&gl=EG&ceid=EG:ar', sourceName: 'تكنولوجيا مالية', strictFilter: false },
+  { url: 'https://news.google.com/rss/search?q=استثمارات+OR+شركات+OR+البورصة+المصرية&hl=ar&gl=EG&ceid=EG:ar', sourceName: 'أسواق وشركات', strictFilter: false }
 ];
 
-// خلط ترتيب المصادر في كل تشغيل لتجنب التركيز على قسم واحد
 function shuffleArray(array) {
   const arr = [...array];
   for (let i = arr.length - 1; i > 0; i--) {
@@ -57,20 +62,7 @@ const parser = new Parser({
   }
 });
 
-// فلترة الأخبار غير الاقتصادية من الأقسام العامة
-function isEconomicOrFinancialTopic(title, snippet) {
-  const text = `${title} ${snippet}`;
-  const keywords = [
-    'بنك', 'المركزي', 'فائدة', 'شهادات', 'قرض', 'تمويل', 'ائتمان',
-    'دولار', 'عملة', 'صرف', 'ذهب', 'عيار', 'سبائك', 'بورصة', 'أسهم', 'مؤشر',
-    'اقتصاد', 'تضخم', 'استثمار', 'شركة', 'شركات', 'أرباح', 'ميزانية', 'ضرائب', 'جمارك',
-    'إنستاباي', 'فوري', 'محفظة', 'محافظ', 'مدفوعات', 'تحويل', 'فيزا', 'ماستركارد', 'تكنولوجيا مالية',
-    'عقار', 'عقارات', 'طرح', 'أراضي', 'إسكان', 'صادرات', 'واردات', 'بترول', 'غاز', 'وقود', 'كهرباء', 'أسعار'
-  ];
-  return keywords.some(kw => text.includes(kw));
-}
-
-function extractImageUrl(item) {
+function extractImageFromRss(item) {
   if (item.enclosure && item.enclosure.url && item.enclosure.url.match(/\.(jpg|jpeg|png|webp)/i)) {
     return item.enclosure.url;
   }
@@ -88,16 +80,33 @@ function extractImageUrl(item) {
   return null;
 }
 
-async function fetchFullArticleText(articleUrl, fallbackText) {
+// سحب النص الكامل + صورة الغلاف (og:image) مباشرة من صفحة الخبر
+async function scrapeArticleDetails(articleUrl, fallbackText, rssImageUrl) {
   try {
     const res = await fetch(articleUrl, {
+      redirect: 'follow',
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
       }
     });
-    if (!res.ok) return fallbackText;
+    if (!res.ok) return { text: fallbackText, imageUrl: rssImageUrl, finalUrl: articleUrl };
+
+    const finalUrl = res.url || articleUrl;
     const html = await res.text();
 
+    // 1. استخراج صورة الغلاف من وسوم الميتا (og:image / twitter:image) إذا لم تتوفر في RSS
+    let imageUrl = rssImageUrl;
+    if (!imageUrl) {
+      const ogMatch =
+        html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) ||
+        html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i) ||
+        html.match(/<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)["']/i);
+      if (ogMatch && ogMatch[1] && ogMatch[1].startsWith('http') && !ogMatch[1].includes('google') && !ogMatch[1].includes('logo')) {
+        imageUrl = ogMatch[1];
+      }
+    }
+
+    // 2. استخراج فقرات المقال <p>
     const paragraphs = [];
     const pMatches = html.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi);
     for (const match of pMatches) {
@@ -121,9 +130,13 @@ async function fetchFullArticleText(articleUrl, fallbackText) {
     }
 
     const fullText = paragraphs.slice(0, 14).join('\n\n');
-    return fullText.length > fallbackText.length ? fullText : fallbackText;
+    return {
+      text: fullText.length > fallbackText.length ? fullText : fallbackText,
+      imageUrl,
+      finalUrl
+    };
   } catch (err) {
-    return fallbackText;
+    return { text: fallbackText, imageUrl: rssImageUrl, finalUrl: articleUrl };
   }
 }
 
@@ -148,7 +161,6 @@ function downloadImage(url, dest) {
   });
 }
 
-// إشعار تليجرام اختياري في الخلفية دون تعطيل العملية أبداً
 async function sendTelegramAlertSilently(title, category, postUrl) {
   if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) return;
   try {
@@ -158,46 +170,43 @@ async function sendTelegramAlertSilently(title, category, postUrl) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ chat_id: TELEGRAM_CHAT_ID, text: message })
     });
-  } catch (err) {
-    console.log('ℹ️ تم تجاوز إشعار تليجرام:', err.message);
+  } catch (err) {}
+}
+
+function safeParseGeminiJson(rawText) {
+  let cleaned = rawText.replace(/```json|```/gi, '').trim();
+  const firstBrace = cleaned.indexOf('{');
+  const lastBrace = cleaned.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace !== -1) {
+    cleaned = cleaned.slice(firstBrace, lastBrace + 1);
+  }
+  try {
+    return JSON.parse(cleaned);
+  } catch (e) {
+    const extractField = (fieldName) => {
+      const regex = new RegExp(`"${fieldName}"\\s*:\\s*"([\\s\\S]*?)"\\s*(?:,|\\})`);
+      const match = cleaned.match(regex);
+      return match ? match[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').trim() : '';
+    };
+    const title = extractField('title');
+    const summary = extractField('summary');
+    const body = extractField('body');
+    const category = extractField('category');
+    if (title && body) {
+      return { title, summary: summary || title, body, category: category || 'اقتصاد' };
+    }
+    throw e;
   }
 }
 
 async function rewriteNewsWithGemini(title, fullContent) {
-  const prompt = `أنت رئيس تحرير اقتصادي وخبير سيو (SEO) لموقع "معاملات ONE" المتخصص في الشأن الاقتصادي والمالي.
-مهمتك إعادة صياغة الخبر التالي ليصبح مقالاً صحفياً حصرياً عالي الجودة ومتصدر لنتائج البحث (Google SEO)، وفق القواعد الصارمة التالية:
+  const prompt = `أنت رئيس تحرير اقتصادي وخبير سيو (SEO) لموقع "معاملات ONE" المتخصص في الاقتصاد والبنوك والمدفوعات.
+أعد صياغة الخبر التالي ليصبح مقالاً صحفياً حصرياً عالي الجودة ومتوافقاً مع معايير Google SEO:
 
-1. **العنوان (title):**
-   - عنوان صحفي قوي وجذاب يتراوح طوله بين 45 و65 حرفاً.
-   - ضع الكلمة المفتاحية الأهم في بداية العنوان (مثال: "البنك المركزي يعلن..."، "سعر الدولار اليوم..."، "شركة ... تطلق...").
-   - ممنوع استخدام علامات التعجب المبالغ فيها أو العناوين المضللة.
-
-2. **الملخص (summary):**
-   - وصف تعريفي (Meta Description) احترافي في سطرين (130 إلى 160 حرفاً) يلخص جوهر الخبر ويشجع على القراءة.
-
-3. **نص المقال (body):**
-   - مقال تحليلي غني يتراوح طوله بين 350 و480 كلمة مقسم إلى 4 أو 5 فقرات مترابطة.
-   - ابدأ مباشرة بأهم معلومة أو رقم بأسلوب الهرم المقلوب، وتجنب تماماً العبارات الافتتاحية المكررة مثل ("في إطار"، "شهدت الساعات الماضية"، "يعد هذا الخبر").
-   - وزع الكلمات المفتاحية ذات الصلة بشكل طبيعي داخل الفقرات، واشرح السياق الاقتصادي وتأثير القرار أو الخبر على السوق أو المستهلك.
-   - التزم التزاماً تاماً بالأرقام والأسماء والتواريخ الواردة في النص الأصلي دون أي اختلاق.
-
-4. **التصنيف الدقيق (category):**
-   اختر قسماً واحداً فقط من هذه القائمة الحصرية بدقة شديدة:
-   ["بنوك", "محافظ ومدفوعات", "شركات", "أسواق", "دليلك المالي", "اقتصاد"]
-   - "بنوك": قرارات البنك المركزي، أسعار الفائدة، شهادات الادخار، القروض، نتائج أعمال البنوك، القطاع المصرفي.
-   - "محافظ ومدفوعات": إنستاباي (InstaPay)، المحافظ الإلكترونية، الدفع الرقمي، بطاقات البنوك، التكنولوجيا المالية (Fintech)، التحويلات.
-   - "شركات": أخبار الشركات، المصانع، الاستثمارات العقارية والصناعية، الصفقات، الاستحواذات، التوسعات.
-   - "أسواق": أسعار الذهب، أسعار العملات والصرف، البورصة المصرية، السلع، النفط والطاقة.
-   - "دليلك المالي": النصائح المالية، شرح القوانين الضريبية أو الجمركية، خطوات التقديم على خدمات مالية، التوعية المالية.
-   - "اقتصاد": المؤشرات الاقتصادية الكلية، التضخم، الموازنة العامة، الصادرات والواردات، التقارير الاقتصادية العامة.
-
-أرجع النتيجة بصيغة JSON فقط بالشكل التالي:
-{
-  "title": "...",
-  "summary": "...",
-  "body": "...",
-  "category": "..."
-}
+1. العنوان (title): عنوان صحفي قوي وجذاب (45–65 حرفاً)، يبدأ بالكلمة المفتاحية الأهم، بدون علامات تنصيص مزدوجة داخل النص.
+2. الملخص (summary): وصف تعريفي في سطرين (130–160 حرفاً) يلخص جوهر الخبر.
+3. نص المقال (body): مقال تحليلي من 350 إلى 480 كلمة مقسم إلى 4 أو 5 فقرات مترابطة بأسلوب الهرم المقلوب، يوضح الأرقام والسياق الاقتصادي وتأثيره، دون مقدمات مكررة.
+4. التصنيف (category): اختر قسماً واحداً فقط من: ["بنوك", "محافظ ومدفوعات", "شركات", "أسواق", "دليلك المالي", "اقتصاد"].
 
 العنوان الأصلي: ${title}
 النص الكامل للمصدر:
@@ -215,15 +224,24 @@ ${fullContent}`;
         contents: [{ parts: [{ text: prompt }] }],
         generationConfig: {
           responseMimeType: 'application/json',
-          temperature: 0.45
+          responseSchema: {
+            type: 'OBJECT',
+            properties: {
+              title: { type: 'STRING' },
+              summary: { type: 'STRING' },
+              body: { type: 'STRING' },
+              category: { type: 'STRING', enum: SITE_CATEGORIES }
+            },
+            required: ['title', 'summary', 'body', 'category']
+          },
+          temperature: 0.4
         }
       })
     });
 
     const data = await response.json();
     if (response.ok && data.candidates && data.candidates[0]?.content?.parts?.[0]?.text) {
-      const rawText = data.candidates[0].content.parts[0].text.replace(/```json|```/g, '').trim();
-      const parsed = JSON.parse(rawText);
+      const parsed = safeParseGeminiJson(data.candidates[0].content.parts[0].text);
       if (!SITE_CATEGORIES.includes(parsed.category)) {
         parsed.category = 'اقتصاد';
       }
@@ -268,54 +286,53 @@ async function fillByPlaceholderOrSelector(page, selectors, value, useKeyboardTy
 
 async function run() {
   let published = JSON.parse(fs.readFileSync('published.json', 'utf8'));
-  let targetArticle = null;
-  const tempImagePath = path.join(__dirname, 'temp_cover.jpg');
-
+  const articlesQueue = [];
   const shuffledFeeds = shuffleArray(RSS_FEEDS);
 
+  console.log(`=== بدء جمع ${ARTICLES_PER_RUN} أخبار متنوعة من ${shuffledFeeds.length} مصادر ===`);
+
   for (const feedObj of shuffledFeeds) {
+    if (articlesQueue.length >= ARTICLES_PER_RUN) break;
+
     try {
       const feed = await parser.parseURL(feedObj.url);
-      // خلط أول 10 أخبار داخل المصدر أيضاً لضمان التنوع
-      const candidates = shuffleArray(feed.items.slice(0, 10));
+      const candidates = shuffleArray(feed.items.slice(0, 8));
 
       for (const item of candidates) {
-        if (published.includes(item.link)) continue;
+        if (published.includes(item.link) || articlesQueue.some(a => a.link === item.link)) continue;
+
         const snippet = item.contentSnippet || item.content || item.title;
-        if (!isEconomicOrFinancialTopic(item.title, snippet)) continue;
+        const rssImg = extractImageFromRss(item);
+        const details = await scrapeArticleDetails(item.link, snippet, rssImg);
 
-        const imgUrl = extractImageUrl(item);
-        if (!imgUrl) continue;
+        if (!details.imageUrl) continue;
 
+        const tempImg = path.join(__dirname, `temp_cover_${articlesQueue.length}.jpg`);
         try {
-          await downloadImage(imgUrl, tempImagePath);
-          console.log(`🌐 جاري سحب النص الكامل للمقال من: ${item.link}`);
-          const fullText = await fetchFullArticleText(item.link, snippet);
-
-          targetArticle = {
+          await downloadImage(details.imageUrl, tempImg);
+          articlesQueue.push({
             link: item.link,
+            finalUrl: details.finalUrl,
             title: item.title,
-            content: fullText,
+            content: details.text,
             sourceName: feedObj.sourceName,
-            imagePath: tempImagePath
-          };
-          break;
-        } catch (imgErr) {}
+            imagePath: tempImg
+          });
+          console.log(`✅ [${articlesQueue.length}/${ARTICLES_PER_RUN}] جاهز من (${feedObj.sourceName}): ${item.title}`);
+          break; // خبر واحد من كل مصدر في الدورة لضمان التنوع
+        } catch (imgErr) {
+          if (fs.existsSync(tempImg)) fs.unlinkSync(tempImg);
+        }
       }
-      if (targetArticle) break;
-    } catch (err) {}
+    } catch (err) {
+      console.log(`⚠️ تخطي المصدر (${feedObj.sourceName}): ${err.message}`);
+    }
   }
 
-  if (!targetArticle) {
-    console.log('لا توجد أخبار اقتصادية جديدة بصور صالحة حالياً.');
+  if (articlesQueue.length === 0) {
+    console.log('لا توجد أخبار جديدة بصور صالحة في هذه الدورة.');
     return;
   }
-
-  console.log(`📰 الخبر المختار: ${targetArticle.title}`);
-
-  const rewritten = await rewriteNewsWithGemini(targetArticle.title, targetArticle.content);
-  console.log(`✍️ العنوان المحسّن للسيو: ${rewritten.title}`);
-  console.log(`📂 القسم المختار: ${rewritten.category} | طول المقال: ${rewritten.body.length} حرف`);
 
   const browser = await puppeteer.launch({
     headless: 'new',
@@ -326,6 +343,7 @@ async function run() {
     const page = await browser.newPage();
     await page.setViewport({ width: 1440, height: 950 });
 
+    // تسجيل الدخول مرة واحدة لكل الدفعة
     await page.goto(STUDIO_LOGIN_URL, { waitUntil: 'networkidle2' });
     await new Promise(r => setTimeout(r, 2000));
 
@@ -345,90 +363,80 @@ async function run() {
       await new Promise(r => setTimeout(r, 4000));
     }
 
-    await page.goto(STUDIO_NEW_URL, { waitUntil: 'networkidle2' });
-    await new Promise(r => setTimeout(r, 3000));
+    // نشر الأخبار واحداً تلو الآخر
+    for (const article of articlesQueue) {
+      try {
+        console.log(`\n🔄 جاري صياغة ونشر: ${article.title}`);
+        const rewritten = await rewriteNewsWithGemini(article.title, article.content);
+        console.log(`✍️ العنوان: ${rewritten.title} | 📂 القسم: ${rewritten.category}`);
 
-    const fileInput = await page.$('input[type="file"]');
-    if (!fileInput) {
-      throw new Error('لم يتم العثور على حقل رفع صورة الغلاف في الاستوديو');
-    }
-    await fileInput.uploadFile(targetArticle.imagePath);
-    console.log('🖼️ تم رفع صورة الغلاف...');
-    await new Promise(r => setTimeout(r, 3000));
+        await page.goto(STUDIO_NEW_URL, { waitUntil: 'networkidle2' });
+        await new Promise(r => setTimeout(r, 3000));
 
-    await page.evaluate((catName) => {
-      const selectEl = document.querySelector('select');
-      if (!selectEl) return;
-      const option = Array.from(selectEl.options).find(o => o.text.trim() === catName || o.text.includes(catName));
-      if (option) {
-        selectEl.value = option.value;
-        selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+        const fileInput = await page.$('input[type="file"]');
+        if (!fileInput) throw new Error('لم يتم العثور على حقل رفع صورة الغلاف');
+        await fileInput.uploadFile(article.imagePath);
+        await new Promise(r => setTimeout(r, 3000));
+
+        await page.evaluate((catName) => {
+          const selectEl = document.querySelector('select');
+          if (!selectEl) return;
+          const option = Array.from(selectEl.options).find(o => o.text.trim() === catName || o.text.includes(catName));
+          if (option) {
+            selectEl.value = option.value;
+            selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        }, rewritten.category);
+
+        await fillByPlaceholderOrSelector(page, [
+          'input[placeholder*="عنوان الخبر"]',
+          'textarea[placeholder*="عنوان الخبر"]',
+          '[data-placeholder*="عنوان الخبر"]'
+        ], rewritten.title);
+
+        await fillByPlaceholderOrSelector(page, [
+          'input[placeholder*="ملخص"]',
+          'textarea[placeholder*="ملخص"]',
+          '[data-placeholder*="ملخص"]'
+        ], rewritten.summary || rewritten.title);
+
+        await fillByPlaceholderOrSelector(page, [
+          '[contenteditable="true"]',
+          'textarea[placeholder*="اكتب نص الخبر"]',
+          '.ProseMirror',
+          '.ql-editor'
+        ], rewritten.body, true);
+
+        await fillByPlaceholderOrSelector(page, ['input[placeholder*="البنك المركزي"]'], article.sourceName);
+        await fillByPlaceholderOrSelector(page, ['input[placeholder*="https://"]'], article.finalUrl);
+
+        await new Promise(r => setTimeout(r, 1500));
+
+        const publishClicked = await page.evaluate(() => {
+          const buttons = Array.from(document.querySelectorAll('button'));
+          const publishBtn = buttons.find(b => (b.innerText || '').trim() === 'نشر');
+          if (publishBtn) { publishBtn.click(); return true; }
+          return false;
+        });
+
+        if (!publishClicked) throw new Error('لم يتم العثور على زر "نشر"');
+
+        await new Promise(r => setTimeout(r, 4500));
+
+        published.push(article.link);
+        if (published.length > 600) published = published.slice(-600);
+        fs.writeFileSync('published.json', JSON.stringify(published, null, 2));
+
+        console.log(`🚀 تم نشر الخبر بنجاح في قسم (${rewritten.category})!`);
+        await sendTelegramAlertSilently(rewritten.title, rewritten.category, 'https://news.moamlatone.com');
+      } catch (artErr) {
+        console.error(`❌ تعذر نشر أحد الأخبار: ${artErr.message}`);
       }
-    }, rewritten.category);
-
-    await fillByPlaceholderOrSelector(page, [
-      'input[placeholder*="عنوان الخبر"]',
-      'textarea[placeholder*="عنوان الخبر"]',
-      '[data-placeholder*="عنوان الخبر"]'
-    ], rewritten.title);
-
-    await fillByPlaceholderOrSelector(page, [
-      'input[placeholder*="ملخص"]',
-      'textarea[placeholder*="ملخص"]',
-      '[data-placeholder*="ملخص"]'
-    ], rewritten.summary || rewritten.title);
-
-    await fillByPlaceholderOrSelector(page, [
-      '[contenteditable="true"]',
-      'textarea[placeholder*="اكتب نص الخبر"]',
-      '.ProseMirror',
-      '.ql-editor'
-    ], rewritten.body, true);
-
-    await fillByPlaceholderOrSelector(page, ['input[placeholder*="البنك المركزي"]'], targetArticle.sourceName);
-    await fillByPlaceholderOrSelector(page, ['input[placeholder*="https://"]'], targetArticle.link);
-
-    await new Promise(r => setTimeout(r, 1500));
-
-    const publishClicked = await page.evaluate(() => {
-      const buttons = Array.from(document.querySelectorAll('button'));
-      const publishBtn = buttons.find(b => (b.innerText || '').trim() === 'نشر');
-      if (publishBtn) {
-        publishBtn.click();
-        return true;
-      }
-      return false;
-    });
-
-    if (!publishClicked) {
-      throw new Error('لم يتم العثور على زر "نشر"');
     }
-    console.log('🖱️ تم الضغط على زر "نشر"...');
-
-    await new Promise(r => setTimeout(r, 5000));
-
-    // حفظ الرابط الأصلي في الأرشيف لمنع التكرار
-    published.push(targetArticle.link);
-    if (published.length > 500) published = published.slice(-500);
-    fs.writeFileSync('published.json', JSON.stringify(published, null, 2));
-
-    await page.goto('https://news.moamlatone.com', { waitUntil: 'networkidle2' });
-    await new Promise(r => setTimeout(r, 2000));
-    const finalPostUrl = await page.evaluate((expectedTitle) => {
-      const keywords = expectedTitle.split(' ').filter(w => w.length > 3).slice(0, 3);
-      const links = Array.from(document.querySelectorAll('a[href*="/n/"]'));
-      const matched = links.find(a => {
-        const txt = a.innerText || '';
-        return keywords.some(kw => txt.includes(kw));
-      });
-      return matched ? matched.href : 'https://news.moamlatone.com';
-    }, rewritten.title);
-
-    console.log('🚀 تم النشر بنجاح! الرابط:', finalPostUrl);
-    await sendTelegramAlertSilently(rewritten.title, rewritten.category, finalPostUrl);
-
   } finally {
-    if (fs.existsSync(tempImagePath)) fs.unlinkSync(tempImagePath);
+    for (const article of articlesQueue) {
+      if (fs.existsSync(article.imagePath)) fs.unlinkSync(article.imagePath);
+    }
     await browser.close();
   }
 }
