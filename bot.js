@@ -24,14 +24,41 @@ const SITE_CATEGORIES = [
   'دليلك المالي'
 ];
 
+// المصادر القديمة + 5 مصادر اقتصادية ومصرفية إضافية
 const RSS_FEEDS = [
+  // المصادر الأساسية
   { url: 'https://www.youm7.com/rss/SectionRss?SectionID=297', sourceName: 'اليوم السابع' },
   { url: 'https://www.youm7.com/rss/SectionRss?SectionID=332', sourceName: 'اليوم السابع' },
   { url: 'https://www.almasryalyoum.com/rss/rssfeeds?sectionId=4', sourceName: 'المصري اليوم' },
   { url: 'https://alborsaanews.com/feed', sourceName: 'جريدة البورصة' },
   { url: 'https://amwalalghad.com/feed', sourceName: 'أموال الغد' },
-  { url: 'https://www.mubasher.info/api/1/news/rss?country=eg', sourceName: 'مباشر مصر' }
+  { url: 'https://www.mubasher.info/api/1/news/rss?country=eg', sourceName: 'مباشر مصر' },
+
+  // مصادر إضافية جديدة
+  { url: 'https://www.economyplusme.com/feed/', sourceName: 'إيكونومي بلس' },
+  { url: 'https://hapijournal.com/feed/', sourceName: 'جريدة حابي' },
+  { url: 'https://www.masrawy.com/rss/feed/209', sourceName: 'مصراوي' },
+  { url: 'https://www.shorouknews.com/economy/rss', sourceName: 'الشروق' },
+  { url: 'https://www.cnn.com/arabic/rss/business.xml', sourceName: 'CNN الاقتصادية' }
 ];
+
+// قائمة حظر أخبار الكرة وصفقات اللاعبين
+const BLOCKED_SPORTS_KEYWORDS = [
+  'الأهلي', 'الزمالك', 'بيراميدز', 'الإسماعيلي', 'المصري البورسعيدي',
+  'الدوري المصري', 'الدوري الإنجليزي', 'الدوري الإسباني', 'دوري أبطال',
+  'منتخب مصر', 'فيفا', 'كاف', 'يويفا', 'اتحاد الكرة', 'كرة القدم',
+  'لاعب', 'صفقة انتقال', 'انتقالات', 'ميركاتو', 'مدرب', 'مدير فني',
+  'جهاز فني', 'تعاقد مع لاعب', 'رحيل لاعب', 'إصابة لاعب', 'كأس العالم',
+  'الأولمبياد', 'ليفربول', 'ريال مدريد', 'برشلونة', 'مانشستر سيتي',
+  'محمد صلاح', 'زيزو', 'إمام عاشور', 'بن شرقي', 'كولر', 'جوميز',
+  'مباراة', 'تشكيل الفريق', 'أهداف المباراة', 'نادي الأهلي', 'نادي الزمالك',
+  'القيمة التسويقية للاعب', 'فسخ عقد', 'إعارة لاعب', 'تجديد عقد لاعب'
+];
+
+function isSportsNews(title = '', content = '') {
+  const fullText = `${title} ${content}`.toLowerCase();
+  return BLOCKED_SPORTS_KEYWORDS.some(word => fullText.includes(word.toLowerCase()));
+}
 
 const parser = new Parser({
   timeout: 8000,
@@ -170,7 +197,7 @@ function safeParseGeminiJson(rawText) {
     const body = extractField('body');
     const category = extractField('category');
     if (title && body) {
-      return { title, summary: summary || title, body, category: category || 'اقتصاد' };
+      return { skip: false, title, summary: summary || title, body, category: category || 'اقتصاد' };
     }
     throw e;
   }
@@ -178,12 +205,18 @@ function safeParseGeminiJson(rawText) {
 
 async function rewriteNewsWithGemini(title, fullContent) {
   const prompt = `أنت رئيس تحرير اقتصادي وخبير سيو (SEO) لموقع "معاملات ONE" المتخصص في الاقتصاد والبنوك والمدفوعات.
-أعد صياغة الخبر التالي ليصبح مقالاً صحفياً حصرياً عالي الجودة ومتوافقاً مع معايير Google SEO:
 
-1. العنوان (title): عنوان صحفي قوي وجذاب (45–65 حرفاً)، يبدأ بالكلمة المفتاحية الأهم، بدون علامات تنصيص مزدوجة داخل النص.
-2. الملخص (summary): وصف تعريفي في سطرين (130–160 حرفاً) يلخص جوهر الخبر.
-3. نص المقال (body): مقال تحليلي من 350 إلى 480 كلمة مقسم إلى 4 أو 5 فقرات مترابطة بأسلوب الهرم المقلوب، يوضح الأرقام والسياق الاقتصادي وتأثيره، دون مقدمات مكررة.
-4. التصنيف (category): اختر قسماً واحداً فقط من: ["بنوك", "محافظ ومدفوعات", "شركات", "أسواق", "دليلك المالي", "اقتصاد"].
+تنبيه صارم قبل البدء:
+- إذا كان الخبر يتعلق بكرة القدم، الأندية الرياضية، صفقات أو انتقالات اللاعبين، عقود المدربين، أو أي محتوى رياضي حتى لو ذكر فيه أرقام ومبالغ مالية، أرجع فوراً:
+{"skip": true, "title": "SKIP", "summary": "SKIP", "body": "SKIP", "category": "اقتصاد"}
+
+وإذا كان الخبر اقتصادياً أو مالياً أو خدمياً مناسباً، أعد صياغته ليصبح مقالاً صحفياً حصرياً عالي الجودة ومتوافقاً مع معايير Google SEO:
+1. skip: اجعلها false.
+2. العنوان (title): عنوان صحفي قوي وجذاب (45–65 حرفاً)، يبدأ بالكلمة المفتاحية الأهم، بدون علامات تنصيص مزدوجة داخل النص.
+3. الملخص (summary): وصف تعريفي في سطرين (130–160 حرفاً) يلخص جوهر الخبر.
+4. نص المقال (body): مقال تحليلي من 350 إلى 480 كلمة مقسم إلى 4 أو 5 فقرات مترابطة بأسلوب الهرم المقلوب، يوضح الأرقام والسياق الاقتصادي وتأثيره، دون مقدمات مكررة.
+5. التصنيف (category): اختر قسماً واحداً فقط من: ["بنوك", "محافظ ومدفوعات", "شركات", "أسواق", "دليلك المالي", "اقتصاد"].
+   - **قاعدة مهمة لقسم "دليلك المالي":** اختر "دليلك المالي" فوراً إذا كان الخبر يتضمن: خطوات أو طريقة استخدام خدمة (مثل فتح حساب، ربط إنستاباي، تفعيل بطاقة، التقديم على تمويل)، أو شرح مصطلح/مفهوم مالي أو بنكي (مثل الفرق بين الشهادة والوديعة، حساب الفائدة، معنى التضخم)، أو أسعار ومميزات شهادات الادخار والبطاقات مقارنةً ببعضها، أو نصائح عملية للمواطنين لإدارة أموالهم وحماية حساباتهم من النصب.
 
 العنوان الأصلي: ${title}
 النص الكامل للمصدر:
@@ -206,12 +239,13 @@ ${fullContent}`;
             responseSchema: {
               type: 'OBJECT',
               properties: {
+                skip: { type: 'BOOLEAN' },
                 title: { type: 'STRING' },
                 summary: { type: 'STRING' },
                 body: { type: 'STRING' },
                 category: { type: 'STRING', enum: SITE_CATEGORIES }
               },
-              required: ['title', 'summary', 'body', 'category']
+              required: ['skip', 'title', 'summary', 'body', 'category']
             },
             temperature: 0.4
           }
@@ -272,7 +306,6 @@ async function run() {
 
     try {
       const feed = await parser.parseURL(feedObj.url);
-      // فحص أحدث 10 أخبار بالترتيب الزمني في كل مصدر
       const latestItems = feed.items.slice(0, 10);
 
       for (const item of latestItems) {
@@ -280,11 +313,25 @@ async function run() {
         if (published.includes(item.link) || articlesQueue.some(a => a.link === item.link)) continue;
 
         const snippet = item.contentSnippet || item.content || item.title;
+
+        // فلتر سريع لمنع أخبار الكورة وصفقات اللاعبين قبل تحميل الصفحة أو الصورة
+        if (isSportsNews(item.title, snippet)) {
+          console.log(`🚫 تم حظر خبر رياضي/صفقة كرة: ${item.title}`);
+          published.push(item.link);
+          continue;
+        }
+
         const rssImg = extractImageFromRss(item);
         const details = await scrapeArticleDetails(item.link, snippet, rssImg);
 
+        // فحص إضافي بعد جلب نص الخبر الكامل
+        if (isSportsNews(item.title, details.text)) {
+          console.log(`🚫 تم حظر خبر رياضي بعد قراءة التفاصيل: ${item.title}`);
+          published.push(item.link);
+          continue;
+        }
+
         if (!details.imageUrl) {
-          // أرشفة الخبر الذي بلا صورة حتى لا يعطل الفحص القادم
           published.push(item.link);
           continue;
         }
@@ -310,7 +357,6 @@ async function run() {
     }
   }
 
-  // حفظ الروابط المتخطاة إن وجدت
   fs.writeFileSync('published.json', JSON.stringify(published.slice(-1000), null, 2));
 
   if (articlesQueue.length === 0) {
@@ -353,6 +399,15 @@ async function run() {
       try {
         console.log(`\n🔄 صياغة ونشر: ${article.title}`);
         const rewritten = await rewriteNewsWithGemini(article.title, article.content);
+
+        // لو الذكاء الاصطناعي قرر استبعاد الخبر لأنه رياضي
+        if (rewritten.skip || rewritten.title === 'SKIP') {
+          console.log(`🚫 استبعده الذكاء الاصطناعي (خبر رياضي/غير مناسب): ${article.title}`);
+          published.push(article.link);
+          fs.writeFileSync('published.json', JSON.stringify(published.slice(-1000), null, 2));
+          continue;
+        }
+
         console.log(`✍️ العنوان: ${rewritten.title} | 📂 القسم: ${rewritten.category}`);
 
         await page.goto(STUDIO_NEW_URL, { waitUntil: 'domcontentloaded' });
