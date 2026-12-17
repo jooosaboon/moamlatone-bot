@@ -12,8 +12,9 @@ const TELEGRAM_CHAT_ID = (process.env.TELEGRAM_CHAT_ID || '').trim();
 const STUDIO_LOGIN_URL = 'https://news.moamlatone.com/studio';
 const STUDIO_NEW_URL = 'https://news.moamlatone.com/studio/#/new';
 
-// أقصى عدد أخبار في الدورة الواحدة لضمان عدم تجاوز مهلة سيرفر GitHub
+// أقصى عدد أخبار في الدورة الواحدة + حد أقصى صارم لكل مصدر
 const MAX_ARTICLES_PER_RUN = 15;
+const MAX_PER_SOURCE = 2; // أقصى حد خبرين فقط من أي مصدر في الدورة
 
 const SITE_CATEGORIES = [
   'اقتصاد',
@@ -24,22 +25,35 @@ const SITE_CATEGORIES = [
   'دليلك المالي'
 ];
 
-// مصادر اقتصادية ومصرفية صافية فقط (تم استبعاد المصري اليوم وقسم المنوعات باليوم السابع)
+// مصادر اقتصادية ومصرفية وصناعية وزراعية متخصصة
 const RSS_FEEDS = [
-  { url: 'https://www.youm7.com/rss/SectionRss?SectionID=297', sourceName: 'اليوم السابع' },
+  { url: 'https://www.alzra3awalsna3a.com/feed/', sourceName: 'الزراعة والصناعة' },
+  { url: 'https://almalnews.com/feed/', sourceName: 'جريدة المال' },
   { url: 'https://alborsaanews.com/feed', sourceName: 'جريدة البورصة' },
   { url: 'https://amwalalghad.com/feed', sourceName: 'أموال الغد' },
-  { url: 'https://www.mubasher.info/api/1/news/rss?country=eg', sourceName: 'مباشر مصر' },
   { url: 'https://www.economyplusme.com/feed/', sourceName: 'إيكونومي بلس' },
   { url: 'https://hapijournal.com/feed/', sourceName: 'جريدة حابي' },
+  { url: 'https://fintechgate.net/feed/', sourceName: 'فنتك جيت' },
+  { url: 'https://bnok24.com/feed/', sourceName: 'بنوك 24' },
+  { url: 'https://www.mubasher.info/api/1/news/rss?country=eg', sourceName: 'مباشر مصر' },
   { url: 'https://www.masrawy.com/rss/feed/209', sourceName: 'مصراوي' },
   { url: 'https://www.shorouknews.com/economy/rss', sourceName: 'الشروق' },
-  { url: 'https://www.cnn.com/arabic/rss/business.xml', sourceName: 'CNN الاقتصادية' }
+  { url: 'https://www.cnn.com/arabic/rss/business.xml', sourceName: 'CNN الاقتصادية' },
+  { url: 'https://www.youm7.com/rss/SectionRss?SectionID=297', sourceName: 'اليوم السابع' }
 ];
 
-// 1. قائمة حظر مزدوجة: رياضة/كرة قدم + منوعات/منزل/طبخ/فن/حوادث
+// خلط ترتيب المصادر عشوائياً في كل تشغيل لضمان التنوع وعدم هيمنة مصدر واحد
+function shuffleArray(arr) {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+// 1. قائمة حظر جامدة: رياضة/كرة قدم + منوعات/منزل/طبخ/فن/حوادث/تعليم/صحة
 const BLOCKED_KEYWORDS = [
-  // رياضة وكرة قدم
   'الأهلي', 'الزمالك', 'بيراميدز', 'الإسماعيلي', 'المصري البورسعيدي',
   'الدوري المصري', 'الدوري الإنجليزي', 'الدوري الإسباني', 'دوري أبطال',
   'منتخب مصر', 'فيفا', 'كاف', 'يويفا', 'اتحاد الكرة', 'كرة القدم',
@@ -49,16 +63,15 @@ const BLOCKED_KEYWORDS = [
   'محمد صلاح', 'زيزو', 'إمام عاشور', 'بن شرقي', 'كولر', 'جوميز',
   'مباراة', 'تشكيل الفريق', 'أهداف المباراة', 'نادي الأهلي', 'نادي الزمالك',
   'القيمة التسويقية للاعب', 'فسخ عقد', 'إعارة لاعب', 'تجديد عقد لاعب',
-
-  // منوعات وطبخ ونصائح منزلية وفن وحوادث
   'بقع الحبر', 'إزالة البقع', 'غسيل الملابس', 'تنظيف المنزل', 'وصفة طبيعية',
   'طريقة عمل', 'مكونات الوصفة', 'الدايت', 'إنقاص الوزن', 'العناية بالبشرة',
   'مكياج', 'أبراج اليوم', 'توقعات الأبراج', 'مسلسل', 'فيلم جديد', 'مطرب',
   'مهرجان سينمائي', 'حفل زفاف', 'طلاق الفنانة', 'جريمة قتل', 'مباحث الجيزة',
-  'النيابة العامة تحبس', 'حادث تصادم', 'فستان', 'إطلالة', 'صحة المرأة'
+  'النيابة العامة تحبس', 'حادث تصادم', 'فستان', 'إطلالة', 'صحة المرأة',
+  'طقس اليوم', 'درجات الحرارة', 'امتحانات الثانوية'
 ];
 
-// 2. قائمة كلمات اقتصادية إلزامية (لازم الخبر يحتوي على كلمة واحدة على الأقل منها)
+// 2. قائمة كلمات اقتصادية ومالية وصناعية وزراعية إلزامية
 const REQUIRED_ECON_KEYWORDS = [
   'بنك', 'البنك', 'بنوك', 'المركزي', 'اقتصاد', 'مالية', 'المالية', 'استثمار',
   'بورصة', 'البورصة', 'أسهم', 'سهم', 'سندات', 'شهادات', 'شهادة ادخار', 'وديعة',
@@ -70,7 +83,8 @@ const REQUIRED_ECON_KEYWORDS = [
   'بطاقة', 'ائتمان', 'تمويل عقاري', 'عقارات', 'تطوير عقاري', 'بترول', 'غاز',
   'طاقة', 'صناعة', 'مصنع', 'تصدير', 'استيراد', 'دعم', 'تموين', 'أسواق', 'سوق',
   'تداول', 'رأس المال', 'نمو', 'مؤشر', 'ديون', 'سداد', 'فائدة بنكية', 'حساب بنكي',
-  'اقتصادي', 'المستثمرين', 'مستثمر', 'أصول', 'سيولة', 'نقدي', 'نقدية'
+  'اقتصادي', 'المستثمرين', 'مستثمر', 'أصول', 'سيولة', 'نقدي', 'نقدية',
+  'زراعة', 'محاصيل', 'قمح', 'سكر', 'قطن', 'توريد', 'إنتاج', 'مشروعات', 'موانئ', 'فنتك', 'تكنولوجيا مالية'
 ];
 
 function isBlockedNews(title = '', content = '') {
@@ -227,10 +241,10 @@ function safeParseGeminiJson(rawText) {
 }
 
 async function rewriteNewsWithGemini(title, fullContent) {
-  const prompt = `أنت رئيس تحرير اقتصادي وخبير سيو (SEO) لموقع "معاملات ONE" المتخصص حصرياً في الاقتصاد والبنوك والأموال والمدفوعات.
+  const prompt = `أنت رئيس تحرير اقتصادي وخبير سيو (SEO) لموقع "معاملات ONE" المتخصص حصرياً في الاقتصاد والبنوك والأموال والصناعة والمدفوعات.
 
 تنبيه صارم جداً قبل البدء:
-- إذا لم يكن الخبر متعلقاً بشكل مباشر بالاقتصاد، البنوك، الأموال، البورصة، الشركات، الاستثمار، العقارات، الأسعار، التمويل، الذهب، العملات، أو المدفوعات الرقمية (مثل أخبار الرياضة، الكرة، صفقات اللاعبين، الفن، الحوادث، الجريمة، الصحة، الطبخ، التنظيف، الملابس، أو النصائح المنزلية والحياتية العامة)، أرجع فوراً:
+- إذا لم يكن الخبر متعلقاً بشكل مباشر بالاقتصاد، البنوك، الأموال، البورصة، الشركات، الصناعة، الزراعة الاقتصادية (تصدير/أسعار/إنتاج/محاصيل)، الاستثمار، العقارات، الأسعار، التمويل، الذهب، العملات، أو المدفوعات الرقمية (مثل أخبار الرياضة، الكرة، صفقات اللاعبين، الفن، الحوادث، الجريمة، الصحة، الطبخ، التنظيف، الملابس، الطقس، أو النصائح المنزلية والحياتية العامة)، أرجع فوراً:
 {"skip": true, "title": "SKIP", "summary": "SKIP", "body": "SKIP", "category": "اقتصاد"}
 
 وإذا كان الخبر اقتصادياً أو مالياً حقيقياً ومناسباً للمنصة، أعد صياغته ليصبح مقالاً صحفياً حصرياً عالي الجودة ومتوافقاً مع معايير Google SEO:
@@ -320,33 +334,34 @@ async function fillFast(page, selectors, value) {
 
 async function run() {
   let published = JSON.parse(fs.readFileSync('published.json', 'utf8'));
-  const articlesQueue = [];
+  const articlesBySource = new Map();
 
-  console.log(`=== فحص لحظي لـ ${RSS_FEEDS.length} مصادر اقتصادية صافية ===`);
+  // خلط ترتيب المصادر لضمان التنوع في كل دورة
+  const shuffledFeeds = shuffleArray(RSS_FEEDS);
+  console.log(`=== فحص لحظي لـ ${shuffledFeeds.length} مصادر بنظام التوزيع التبادلي (Round-Robin) ===`);
 
-  for (const feedObj of RSS_FEEDS) {
-    if (articlesQueue.length >= MAX_ARTICLES_PER_RUN) break;
-
+  // سحب أحدث الأخبار المناسبة لكل مصدر على حدة (بحد أقصى MAX_PER_SOURCE لكل مصدر)
+  for (const feedObj of shuffledFeeds) {
     try {
       const feed = await parser.parseURL(feedObj.url);
       const latestItems = feed.items.slice(0, 10);
+      const validFromSource = [];
 
       for (const item of latestItems) {
-        if (articlesQueue.length >= MAX_ARTICLES_PER_RUN) break;
-        if (published.includes(item.link) || articlesQueue.some(a => a.link === item.link)) continue;
+        if (validFromSource.length >= MAX_PER_SOURCE) break;
+        if (published.includes(item.link)) continue;
 
         const snippet = item.contentSnippet || item.content || item.title;
 
         // الفلتر 1: حظر فوري للكورة والمنوعات
         if (isBlockedNews(item.title, snippet)) {
-          console.log(`🚫 تم حظر خبر غير مناسب (رياضي/منوعات): ${item.title}`);
+          console.log(`🚫 تم حظر خبر غير مناسب (${feedObj.sourceName}): ${item.title}`);
           published.push(item.link);
           continue;
         }
 
-        // الفلتر 2: التحقق من وجود كلمة اقتصادية واحدة على الأقل في العنوان أو الملخص
+        // الفلتر 2: التحقق من وجود كلمة اقتصادية/صناعية/زراعية واحدة على الأقل
         if (!hasEconomicKeyword(item.title, snippet)) {
-          console.log(`⏭️ تم تخطي خبر لعدم احتوائه على كلمات اقتصادية: ${item.title}`);
           published.push(item.link);
           continue;
         }
@@ -354,9 +369,7 @@ async function run() {
         const rssImg = extractImageFromRss(item);
         const details = await scrapeArticleDetails(item.link, snippet, rssImg);
 
-        // فحص إضافي بعد جلب نص الخبر الكامل
         if (isBlockedNews(item.title, details.text)) {
-          console.log(`🚫 تم حظر خبر غير مناسب بعد قراءة التفاصيل: ${item.title}`);
           published.push(item.link);
           continue;
         }
@@ -366,24 +379,46 @@ async function run() {
           continue;
         }
 
-        const tempImg = path.join(__dirname, `temp_cover_${articlesQueue.length}.jpg`);
-        try {
-          await downloadImageFast(details.imageUrl, tempImg);
-          articlesQueue.push({
-            link: item.link,
-            finalUrl: details.finalUrl,
-            title: item.title,
-            content: details.text,
-            sourceName: feedObj.sourceName,
-            imagePath: tempImg
-          });
-          console.log(`✅ [${articlesQueue.length}] جديد من (${feedObj.sourceName}): ${item.title}`);
-        } catch (imgErr) {
-          if (fs.existsSync(tempImg)) fs.unlinkSync(tempImg);
-        }
+        validFromSource.push({
+          link: item.link,
+          finalUrl: details.finalUrl,
+          title: item.title,
+          content: details.text,
+          sourceName: feedObj.sourceName,
+          imageUrl: details.imageUrl
+        });
+      }
+
+      if (validFromSource.length > 0) {
+        articlesBySource.set(feedObj.sourceName, validFromSource);
       }
     } catch (err) {
       console.log(`⚠️ تخطي المصدر (${feedObj.sourceName}): ${err.message}`);
+    }
+  }
+
+  // التوزيع التبادلي (Round-Robin): خبر واحد من كل مصدر، ثم لفة ثانية
+  const selectedQueue = [];
+  for (let round = 0; round < MAX_PER_SOURCE; round++) {
+    for (const [sourceName, list] of articlesBySource.entries()) {
+      if (selectedQueue.length >= MAX_ARTICLES_PER_RUN) break;
+      if (list[round]) {
+        selectedQueue.push(list[round]);
+      }
+    }
+  }
+
+  // تحميل الصور فقط للأخبار المختارة نهائياً
+  const articlesQueue = [];
+  for (let i = 0; i < selectedQueue.length; i++) {
+    const art = selectedQueue[i];
+    const tempImg = path.join(__dirname, `temp_cover_${i}.jpg`);
+    try {
+      await downloadImageFast(art.imageUrl, tempImg);
+      articlesQueue.push({ ...art, imagePath: tempImg });
+      console.log(`✅ [${articlesQueue.length}] من (${art.sourceName}): ${art.title}`);
+    } catch (imgErr) {
+      if (fs.existsSync(tempImg)) fs.unlinkSync(tempImg);
     }
   }
 
@@ -394,7 +429,7 @@ async function run() {
     return;
   }
 
-  console.log(`\n🚀 بدء النشر الفوري لـ ${articlesQueue.length} خبر جديد...`);
+  console.log(`\n🚀 بدء النشر المتنوع لـ ${articlesQueue.length} خبر جديد...`);
 
   const browser = await puppeteer.launch({
     headless: 'new',
@@ -427,10 +462,9 @@ async function run() {
 
     for (const article of articlesQueue) {
       try {
-        console.log(`\n🔄 صياغة ونشر: ${article.title}`);
+        console.log(`\n🔄 صياغة ونشر (${article.sourceName}): ${article.title}`);
         const rewritten = await rewriteNewsWithGemini(article.title, article.content);
 
-        // الفلتر 3: استبعاد الذكاء الاصطناعي لأي خبر خارج النطاق المالي
         if (rewritten.skip || rewritten.title === 'SKIP') {
           console.log(`🚫 استبعده الذكاء الاصطناعي (خارج النطاق الاقتصادي): ${article.title}`);
           published.push(article.link);
