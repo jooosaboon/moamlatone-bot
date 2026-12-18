@@ -3,18 +3,20 @@ const path = require('path');
 const Parser = require('rss-parser');
 const puppeteer = require('puppeteer');
 
+// كل الروابط والمصادر والبيانات تُقرأ من GitHub Secrets المشفرة
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
 const STUDIO_USER = (process.env.STUDIO_USER || '').trim();
 const STUDIO_PASS = (process.env.STUDIO_PASS || '').trim();
 const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
 const TELEGRAM_CHAT_ID = (process.env.TELEGRAM_CHAT_ID || '').trim();
 
-const STUDIO_LOGIN_URL = 'https://news.moamlatone.com/studio';
-const STUDIO_NEW_URL = 'https://news.moamlatone.com/studio/#/new';
+const STUDIO_LOGIN_URL = (process.env.STUDIO_LOGIN_URL || '').trim();
+const STUDIO_NEW_URL = (process.env.STUDIO_NEW_URL || '').trim();
+const RSS_FEEDS = JSON.parse(process.env.RSS_FEEDS_JSON || '[]');
 
 // أقصى عدد أخبار في الدورة الواحدة + حد أقصى صارم لكل مصدر
 const MAX_ARTICLES_PER_RUN = 15;
-const MAX_PER_SOURCE = 2; // أقصى حد خبرين فقط من أي مصدر في الدورة
+const MAX_PER_SOURCE = 2;
 
 const SITE_CATEGORIES = [
   'اقتصاد',
@@ -25,24 +27,6 @@ const SITE_CATEGORIES = [
   'دليلك المالي'
 ];
 
-// مصادر اقتصادية ومصرفية وصناعية وزراعية متخصصة
-const RSS_FEEDS = [
-  { url: 'https://www.alzra3awalsna3a.com/feed/', sourceName: 'الزراعة والصناعة' },
-  { url: 'https://almalnews.com/feed/', sourceName: 'جريدة المال' },
-  { url: 'https://alborsaanews.com/feed', sourceName: 'جريدة البورصة' },
-  { url: 'https://amwalalghad.com/feed', sourceName: 'أموال الغد' },
-  { url: 'https://www.economyplusme.com/feed/', sourceName: 'إيكونومي بلس' },
-  { url: 'https://hapijournal.com/feed/', sourceName: 'جريدة حابي' },
-  { url: 'https://fintechgate.net/feed/', sourceName: 'فنتك جيت' },
-  { url: 'https://bnok24.com/feed/', sourceName: 'بنوك 24' },
-  { url: 'https://www.mubasher.info/api/1/news/rss?country=eg', sourceName: 'مباشر مصر' },
-  { url: 'https://www.masrawy.com/rss/feed/209', sourceName: 'مصراوي' },
-  { url: 'https://www.shorouknews.com/economy/rss', sourceName: 'الشروق' },
-  { url: 'https://www.cnn.com/arabic/rss/business.xml', sourceName: 'CNN الاقتصادية' },
-  { url: 'https://www.youm7.com/rss/SectionRss?SectionID=297', sourceName: 'اليوم السابع' }
-];
-
-// خلط ترتيب المصادر عشوائياً في كل تشغيل لضمان التنوع وعدم هيمنة مصدر واحد
 function shuffleArray(arr) {
   const copy = [...arr];
   for (let i = copy.length - 1; i > 0; i--) {
@@ -52,7 +36,6 @@ function shuffleArray(arr) {
   return copy;
 }
 
-// 1. قائمة حظر جامدة: رياضة/كرة قدم + منوعات/منزل/طبخ/فن/حوادث/تعليم/صحة
 const BLOCKED_KEYWORDS = [
   'الأهلي', 'الزمالك', 'بيراميدز', 'الإسماعيلي', 'المصري البورسعيدي',
   'الدوري المصري', 'الدوري الإنجليزي', 'الدوري الإسباني', 'دوري أبطال',
@@ -71,7 +54,6 @@ const BLOCKED_KEYWORDS = [
   'طقس اليوم', 'درجات الحرارة', 'امتحانات الثانوية'
 ];
 
-// 2. قائمة كلمات اقتصادية ومالية وصناعية وزراعية إلزامية
 const REQUIRED_ECON_KEYWORDS = [
   'بنك', 'البنك', 'بنوك', 'المركزي', 'اقتصاد', 'مالية', 'المالية', 'استثمار',
   'بورصة', 'البورصة', 'أسهم', 'سهم', 'سندات', 'شهادات', 'شهادة ادخار', 'وديعة',
@@ -201,10 +183,10 @@ async function downloadImageFast(url, dest) {
   return dest;
 }
 
-async function sendTelegramAlertSilently(title, category, postUrl) {
+async function sendTelegramAlertSilently(title, category) {
   if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) return;
   try {
-    const message = `✅ تم نشر خبر جديد على معاملات ONE\n\n📰 العنوان: ${title}\n📂 القسم: ${category}\n🔗 الرابط: ${postUrl}`;
+    const message = `✅ تم نشر خبر جديد\n\n📰 العنوان: ${title}\n📂 القسم: ${category}`;
     await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
       method: 'POST',
       signal: AbortSignal.timeout(4000),
@@ -241,7 +223,7 @@ function safeParseGeminiJson(rawText) {
 }
 
 async function rewriteNewsWithGemini(title, fullContent) {
-  const prompt = `أنت رئيس تحرير اقتصادي وخبير سيو (SEO) لموقع "معاملات ONE" المتخصص حصرياً في الاقتصاد والبنوك والأموال والصناعة والمدفوعات.
+  const prompt = `أنت رئيس تحرير اقتصادي وخبير سيو (SEO) لموقع إخباري متخصص حصرياً في الاقتصاد والبنوك والأموال والصناعة والمدفوعات.
 
 تنبيه صارم جداً قبل البدء:
 - إذا لم يكن الخبر متعلقاً بشكل مباشر بالاقتصاد، البنوك، الأموال، البورصة، الشركات، الصناعة، الزراعة الاقتصادية (تصدير/أسعار/إنتاج/محاصيل)، الاستثمار، العقارات، الأسعار، التمويل، الذهب، العملات، أو المدفوعات الرقمية (مثل أخبار الرياضة، الكرة، صفقات اللاعبين، الفن، الحوادث، الجريمة، الصحة، الطبخ، التنظيف، الملابس، الطقس، أو النصائح المنزلية والحياتية العامة)، أرجع فوراً:
@@ -253,7 +235,7 @@ async function rewriteNewsWithGemini(title, fullContent) {
 3. الملخص (summary): وصف تعريفي في سطرين (130–160 حرفاً) يلخص جوهر الخبر.
 4. نص المقال (body): مقال تحليلي من 350 إلى 480 كلمة مقسم إلى 4 أو 5 فقرات مترابطة بأسلوب الهرم المقلوب، يوضح الأرقام والسياق الاقتصادي وتأثيره، دون مقدمات مكررة.
 5. التصنيف (category): اختر قسماً واحداً فقط من: ["بنوك", "محافظ ومدفوعات", "شركات", "أسواق", "دليلك المالي", "اقتصاد"].
-   - **قاعدة صارمة لقسم "دليلك المالي":** اختر "دليلك المالي" **فقط** إذا كان الخبر يتضمن خطوات أو شرحاً أو نصائح عملية تتعلق **بالأموال أو البنوك أو الخدمات المالية** (مثل: خطوات فتح حساب بنكي، طريقة ربط إنستاباي، تفعيل بطاقة، التقديم على تمويل، شرح الفرق بين الشهادة والوديعة، حساب الفائدة، مقارنة شهادات الادخار والبطاقات، أو حماية الحسابات البنكية من النصب). **يُمنع منعاً باتاً** وضع أي نصائح منزلية أو حياتية عامة فيه.
+   - **قاعدة صارمة لقسم "دليلك المالي":** اختر "دليلك المالي" **فقط** إذا كان الخبر يتضمن خطوات أو شرحاً أو نصائح عملية تتعلق **بالأموال أو البنوك أو الخدمات المالية**.
 
 العنوان الأصلي: ${title}
 النص الكامل للمصدر:
@@ -297,13 +279,13 @@ ${fullContent}`;
         }
         return parsed;
       }
-      lastError = `${modelName}: ${data.error?.message || response.statusText}`;
+      lastError = `${modelName}: ${response.statusText}`;
     } catch (err) {
-      lastError = `${modelName}: ${err.message}`;
+      lastError = `${modelName}: Error`;
     }
   }
 
-  throw new Error(`فشل الاتصال بموديلات Gemini -> ${lastError}`);
+  throw new Error(`فشل الاتصال بموديلات الذكاء الاصطناعي (${lastError})`);
 }
 
 async function fillFast(page, selectors, value) {
@@ -333,14 +315,17 @@ async function fillFast(page, selectors, value) {
 }
 
 async function run() {
+  if (!STUDIO_LOGIN_URL || !STUDIO_NEW_URL || RSS_FEEDS.length === 0) {
+    throw new Error('بيانات الإعدادات غير مكتملة في Secrets.');
+  }
+
   let published = JSON.parse(fs.readFileSync('published.json', 'utf8'));
   const articlesBySource = new Map();
-
-  // خلط ترتيب المصادر لضمان التنوع في كل دورة
   const shuffledFeeds = shuffleArray(RSS_FEEDS);
-  console.log(`=== فحص لحظي لـ ${shuffledFeeds.length} مصادر بنظام التوزيع التبادلي (Round-Robin) ===`);
+  let blockedCount = 0;
 
-  // سحب أحدث الأخبار المناسبة لكل مصدر على حدة (بحد أقصى MAX_PER_SOURCE لكل مصدر)
+  console.log(`=== بدء دورة الفحص (${shuffledFeeds.length} مصادر) ===`);
+
   for (const feedObj of shuffledFeeds) {
     try {
       const feed = await parser.parseURL(feedObj.url);
@@ -353,14 +338,12 @@ async function run() {
 
         const snippet = item.contentSnippet || item.content || item.title;
 
-        // الفلتر 1: حظر فوري للكورة والمنوعات
         if (isBlockedNews(item.title, snippet)) {
-          console.log(`🚫 تم حظر خبر غير مناسب (${feedObj.sourceName}): ${item.title}`);
+          blockedCount++;
           published.push(item.link);
           continue;
         }
 
-        // الفلتر 2: التحقق من وجود كلمة اقتصادية/صناعية/زراعية واحدة على الأقل
         if (!hasEconomicKeyword(item.title, snippet)) {
           published.push(item.link);
           continue;
@@ -370,6 +353,7 @@ async function run() {
         const details = await scrapeArticleDetails(item.link, snippet, rssImg);
 
         if (isBlockedNews(item.title, details.text)) {
+          blockedCount++;
           published.push(item.link);
           continue;
         }
@@ -393,22 +377,19 @@ async function run() {
         articlesBySource.set(feedObj.sourceName, validFromSource);
       }
     } catch (err) {
-      console.log(`⚠️ تخطي المصدر (${feedObj.sourceName}): ${err.message}`);
+      // سجل مختصر بدون طباعة روابط المصادر
+      console.log(`⚠️ تم تخطي مصدر واحد بسبب تأخر الاستجابة.`);
     }
   }
 
-  // التوزيع التبادلي (Round-Robin): خبر واحد من كل مصدر، ثم لفة ثانية
   const selectedQueue = [];
   for (let round = 0; round < MAX_PER_SOURCE; round++) {
-    for (const [sourceName, list] of articlesBySource.entries()) {
+    for (const [, list] of articlesBySource.entries()) {
       if (selectedQueue.length >= MAX_ARTICLES_PER_RUN) break;
-      if (list[round]) {
-        selectedQueue.push(list[round]);
-      }
+      if (list[round]) selectedQueue.push(list[round]);
     }
   }
 
-  // تحميل الصور فقط للأخبار المختارة نهائياً
   const articlesQueue = [];
   for (let i = 0; i < selectedQueue.length; i++) {
     const art = selectedQueue[i];
@@ -416,26 +397,25 @@ async function run() {
     try {
       await downloadImageFast(art.imageUrl, tempImg);
       articlesQueue.push({ ...art, imagePath: tempImg });
-      console.log(`✅ [${articlesQueue.length}] من (${art.sourceName}): ${art.title}`);
     } catch (imgErr) {
       if (fs.existsSync(tempImg)) fs.unlinkSync(tempImg);
     }
   }
 
   fs.writeFileSync('published.json', JSON.stringify(published.slice(-1000), null, 2));
+  console.log(`📊 الملخص: ${articlesQueue.length} خبر جاهز | ${blockedCount} خبر محظور.`);
 
   if (articlesQueue.length === 0) {
-    console.log('⚡ لا توجد أخبار اقتصادية جديدة منذ آخر فحص.');
+    console.log('⚡ لا توجد أخبار جديدة في هذه الدورة.');
     return;
   }
-
-  console.log(`\n🚀 بدء النشر المتنوع لـ ${articlesQueue.length} خبر جديد...`);
 
   const browser = await puppeteer.launch({
     headless: 'new',
     args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
 
+  let publishedCount = 0;
   try {
     const page = await browser.newPage();
     page.setDefaultTimeout(15000);
@@ -460,25 +440,22 @@ async function run() {
       await new Promise(r => setTimeout(r, 3500));
     }
 
-    for (const article of articlesQueue) {
+    for (let idx = 0; idx < articlesQueue.length; idx++) {
+      const article = articlesQueue[idx];
       try {
-        console.log(`\n🔄 صياغة ونشر (${article.sourceName}): ${article.title}`);
         const rewritten = await rewriteNewsWithGemini(article.title, article.content);
 
         if (rewritten.skip || rewritten.title === 'SKIP') {
-          console.log(`🚫 استبعده الذكاء الاصطناعي (خارج النطاق الاقتصادي): ${article.title}`);
           published.push(article.link);
           fs.writeFileSync('published.json', JSON.stringify(published.slice(-1000), null, 2));
           continue;
         }
 
-        console.log(`✍️ العنوان: ${rewritten.title} | 📂 القسم: ${rewritten.category}`);
-
         await page.goto(STUDIO_NEW_URL, { waitUntil: 'domcontentloaded' });
         await new Promise(r => setTimeout(r, 2000));
 
         const fileInput = await page.$('input[type="file"]');
-        if (!fileInput) throw new Error('لم يتم العثور على حقل رفع صورة الغلاف');
+        if (!fileInput) throw new Error('حقل الصورة غير موجود');
         await fileInput.uploadFile(article.imagePath);
         await new Promise(r => setTimeout(r, 2000));
 
@@ -523,17 +500,18 @@ async function run() {
           return false;
         });
 
-        if (!publishClicked) throw new Error('لم يتم العثور على زر "نشر"');
+        if (!publishClicked) throw new Error('زر النشر غير موجود');
 
         await new Promise(r => setTimeout(r, 3500));
 
         published.push(article.link);
         fs.writeFileSync('published.json', JSON.stringify(published.slice(-1000), null, 2));
 
-        console.log(`🚀 تم النشر بنجاح في قسم (${rewritten.category})!`);
-        await sendTelegramAlertSilently(rewritten.title, rewritten.category, 'https://news.moamlatone.com');
+        publishedCount++;
+        console.log(`✅ [${publishedCount}] تم نشر مقال في قسم (${rewritten.category}).`);
+        await sendTelegramAlertSilently(rewritten.title, rewritten.category);
       } catch (artErr) {
-        console.error(`❌ تعذر نشر الخبر: ${artErr.message}`);
+        console.error(`❌ تعذر نشر مقال رقم ${idx + 1}.`);
       }
     }
   } finally {
@@ -541,10 +519,11 @@ async function run() {
       if (fs.existsSync(article.imagePath)) fs.unlinkSync(article.imagePath);
     }
     await browser.close();
+    console.log(`🏁 انتهت الدورة — إجمالي المنشور: ${publishedCount}`);
   }
 }
 
-run().catch(err => {
-  console.error('فشلت العملية:', err);
+run().catch(() => {
+  console.error('❌ توقفت الدورة بسبب خطأ غير متوقع.');
   process.exit(1);
 });
