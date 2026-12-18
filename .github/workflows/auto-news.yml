@@ -1,45 +1,46 @@
-name: MoamlatOne 24/7 Auto Publisher
+name: MoamlatOne Auto News Bot
 
 on:
   schedule:
-    - cron: '*/30 * * * *'
-  workflow_dispatch:
+    # يعمل البوت كل ساعة (يمكنك تغييره إلى '*/30 * * * *' للعمل كل 30 دقيقة بعد تحويل المستودع لـ Public)
+    - cron: '0 * * * *'
+  workflow_dispatch: # للتشغيل اليدوي في أي وقت من تبويب Actions
 
 permissions:
-  contents: write
-
-concurrency:
-  group: moamlatone-bot-lock
-  cancel-in-progress: false
+  contents: write # مهم جداً للسماح للبوت بحفظ ملف published.json بعد كل نشر
 
 jobs:
-  publish-news:
+  run-bot:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: '20'
 
       - name: Install dependencies
         run: npm install
 
-      - name: Run Auto News Bot
+      - name: Run bot.js
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           STUDIO_USER: ${{ secrets.STUDIO_USER }}
           STUDIO_PASS: ${{ secrets.STUDIO_PASS }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          STUDIO_LOGIN_URL: ${{ secrets.STUDIO_LOGIN_URL }}
+          STUDIO_NEW_URL: ${{ secrets.STUDIO_NEW_URL }}
+          RSS_FEEDS_JSON: ${{ secrets.RSS_FEEDS_JSON }}
         run: node bot.js
 
-      - name: Save published links archive
+      - name: Commit updated published.json
         run: |
-          git config --local user.email "action@github.com"
-          git config --local user.name "GitHub Action"
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
           git add published.json
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Update published archive" && git push)
+          git diff --staged --quiet || git commit -m "Update published.json"
+          git push
