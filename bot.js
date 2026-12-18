@@ -14,9 +14,9 @@ const STUDIO_LOGIN_URL = (process.env.STUDIO_LOGIN_URL || '').trim();
 const STUDIO_NEW_URL = (process.env.STUDIO_NEW_URL || '').trim();
 const RSS_FEEDS = JSON.parse(process.env.RSS_FEEDS_JSON || '[]');
 
-// أقصى عدد أخبار في الدورة الواحدة + حد أقصى صارم لكل مصدر
-const MAX_ARTICLES_PER_RUN = 15;
-const MAX_PER_SOURCE = 2;
+// أقصى عدد أخبار في الدورة الواحدة (مناسبة للتشغيل كل ربع ساعة)
+const MAX_ARTICLES_PER_RUN = 10;
+const MAX_PER_SOURCE = 2; // حد أقصى خبرين من كل مصدر في الدورة لضمان التنوع
 
 const SITE_CATEGORIES = [
   'اقتصاد',
@@ -80,7 +80,7 @@ function hasEconomicKeyword(title = '', content = '') {
 }
 
 const parser = new Parser({
-  timeout: 8000,
+  timeout: 15000,
   customFields: {
     item: [
       ['media:content', 'mediaContent', { keepArray: true }],
@@ -116,7 +116,7 @@ async function scrapeArticleDetails(articleUrl, fallbackText, rssImageUrl) {
   try {
     const res = await fetch(articleUrl, {
       redirect: 'follow',
-      signal: AbortSignal.timeout(7000),
+      signal: AbortSignal.timeout(10000),
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
       }
@@ -173,7 +173,7 @@ async function scrapeArticleDetails(articleUrl, fallbackText, rssImageUrl) {
 async function downloadImageFast(url, dest) {
   const res = await fetch(url, {
     redirect: 'follow',
-    signal: AbortSignal.timeout(7000),
+    signal: AbortSignal.timeout(10000),
     headers: { 'User-Agent': 'Mozilla/5.0' }
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -235,7 +235,7 @@ async function rewriteNewsWithGemini(title, fullContent) {
 3. الملخص (summary): وصف تعريفي في سطرين (130–160 حرفاً) يلخص جوهر الخبر.
 4. نص المقال (body): مقال تحليلي من 350 إلى 480 كلمة مقسم إلى 4 أو 5 فقرات مترابطة بأسلوب الهرم المقلوب، يوضح الأرقام والسياق الاقتصادي وتأثيره، دون مقدمات مكررة.
 5. التصنيف (category): اختر قسماً واحداً فقط من: ["بنوك", "محافظ ومدفوعات", "شركات", "أسواق", "دليلك المالي", "اقتصاد"].
-   - **قاعدة صارمة لقسم "دليلك المالي":** اختر "دليلك المالي" **فقط** إذا كان الخبر يتضمن خطوات أو شرحاً أو نصائح عملية تتعلق **بالأموال أو البنوك أو الخدمات المالية**.
+   - قاعدة صارمة لقسم "دليلك المالي": اختر "دليلك المالي" فقط إذا كان الخبر يتضمن خطوات أو شرحاً أو نصائح عملية تتعلق بالأموال أو البنوك أو الخدمات المالية.
 
 العنوان الأصلي: ${title}
 النص الكامل للمصدر:
@@ -249,7 +249,7 @@ ${fullContent}`;
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
       const response = await fetch(endpoint, {
         method: 'POST',
-        signal: AbortSignal.timeout(18000),
+        signal: AbortSignal.timeout(20000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
@@ -279,13 +279,13 @@ ${fullContent}`;
         }
         return parsed;
       }
-      lastError = `${modelName}: ${response.statusText}`;
+      lastError = `${modelName}: ${response.status} ${response.statusText}`;
     } catch (err) {
-      lastError = `${modelName}: Error`;
+      lastError = `${modelName}: ${err.message}`;
     }
   }
 
-  throw new Error(`فشل الاتصال بموديلات الذكاء الاصطناعي (${lastError})`);
+  throw new Error(`فشل Gemini (${lastError})`);
 }
 
 async function fillFast(page, selectors, value) {
@@ -377,11 +377,11 @@ async function run() {
         articlesBySource.set(feedObj.sourceName, validFromSource);
       }
     } catch (err) {
-      // سجل مختصر بدون طباعة روابط المصادر
-      console.log(`⚠️ تم تخطي مصدر واحد بسبب تأخر الاستجابة.`);
+      console.log(`⚠️ تم تخطي مصدر واحد (${err.code || 'timeout'}).`);
     }
   }
 
+  // التوزيع التبادلي (Round-Robin): خبر واحد من كل مصدر، ثم لفة ثانية
   const selectedQueue = [];
   for (let round = 0; round < MAX_PER_SOURCE; round++) {
     for (const [, list] of articlesBySource.entries()) {
@@ -403,7 +403,7 @@ async function run() {
   }
 
   fs.writeFileSync('published.json', JSON.stringify(published.slice(-1000), null, 2));
-  console.log(`📊 الملخص: ${articlesQueue.length} خبر جاهز | ${blockedCount} خبر محظور.`);
+  console.log(`📊 الملخص: ${articlesQueue.length} خبر جاهز | ${blockedCount} خبر محظور | مصادر نشطة: ${articlesBySource.size}`);
 
   if (articlesQueue.length === 0) {
     console.log('⚡ لا توجد أخبار جديدة في هذه الدورة.');
@@ -418,10 +418,10 @@ async function run() {
   let publishedCount = 0;
   try {
     const page = await browser.newPage();
-    page.setDefaultTimeout(15000);
+    page.setDefaultTimeout(20000);
     await page.setViewport({ width: 1440, height: 950 });
 
-    await page.goto(STUDIO_LOGIN_URL, { waitUntil: 'domcontentloaded' });
+    await page.goto(STUDIO_LOGIN_URL, { waitUntil: 'networkidle2' });
     await new Promise(r => setTimeout(r, 2000));
 
     const passInput = await page.$('input[type="password"]');
@@ -437,7 +437,7 @@ async function run() {
         return false;
       });
       if (!clicked) await page.keyboard.press('Enter');
-      await new Promise(r => setTimeout(r, 3500));
+      await new Promise(r => setTimeout(r, 4000));
     }
 
     for (let idx = 0; idx < articlesQueue.length; idx++) {
@@ -451,13 +451,11 @@ async function run() {
           continue;
         }
 
-        await page.goto(STUDIO_NEW_URL, { waitUntil: 'domcontentloaded' });
-        await new Promise(r => setTimeout(r, 2000));
-
+        await page.goto(STUDIO_NEW_URL, { waitUntil: 'networkidle2' });
+        await page.waitForSelector('input[type="file"]', { timeout: 15000 });
         const fileInput = await page.$('input[type="file"]');
-        if (!fileInput) throw new Error('حقل الصورة غير موجود');
         await fileInput.uploadFile(article.imagePath);
-        await new Promise(r => setTimeout(r, 2000));
+        await new Promise(r => setTimeout(r, 2500));
 
         await page.evaluate((catName) => {
           const selectEl = document.querySelector('select');
@@ -491,7 +489,7 @@ async function run() {
         await fillFast(page, ['input[placeholder*="البنك المركزي"]'], article.sourceName);
         await fillFast(page, ['input[placeholder*="https://"]'], article.finalUrl);
 
-        await new Promise(r => setTimeout(r, 800));
+        await new Promise(r => setTimeout(r, 1000));
 
         const publishClicked = await page.evaluate(() => {
           const buttons = Array.from(document.querySelectorAll('button'));
@@ -502,7 +500,7 @@ async function run() {
 
         if (!publishClicked) throw new Error('زر النشر غير موجود');
 
-        await new Promise(r => setTimeout(r, 3500));
+        await new Promise(r => setTimeout(r, 4000));
 
         published.push(article.link);
         fs.writeFileSync('published.json', JSON.stringify(published.slice(-1000), null, 2));
@@ -511,19 +509,21 @@ async function run() {
         console.log(`✅ [${publishedCount}] تم نشر مقال في قسم (${rewritten.category}).`);
         await sendTelegramAlertSilently(rewritten.title, rewritten.category);
       } catch (artErr) {
-        console.error(`❌ تعذر نشر مقال رقم ${idx + 1}.`);
+        console.error(`❌ تعذر نشر مقال رقم ${idx + 1}: ${artErr.message}`);
       }
     }
   } finally {
     for (const article of articlesQueue) {
       if (fs.existsSync(article.imagePath)) fs.unlinkSync(article.imagePath);
     }
-    await browser.close();
+    await browser.close().catch(() => {});
     console.log(`🏁 انتهت الدورة — إجمالي المنشور: ${publishedCount}`);
   }
 }
 
-run().catch(() => {
-  console.error('❌ توقفت الدورة بسبب خطأ غير متوقع.');
-  process.exit(1);
-});
+run()
+  .then(() => process.exit(0))
+  .catch((err) => {
+    console.error(`❌ توقفت الدورة: ${err.message}`);
+    process.exit(1);
+  });
