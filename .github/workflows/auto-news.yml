@@ -2,13 +2,14 @@ name: MoamlatOne Auto News Bot
 
 on:
   schedule:
-    - cron: '0 * * * *'
+    # كل ربع ساعة (مناسب بعد تحويل المستودع لـ Public)
+    - cron: '*/15 * * * *'
   workflow_dispatch:
 
 permissions:
   contents: write
 
-# يمنع تشغيل دورتين في نفس الوقت فوق بعض
+# يمنع تشغيل دورتين فوق بعض في نفس الوقت
 concurrency:
   group: moamlatone-bot
   cancel-in-progress: false
